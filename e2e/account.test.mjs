@@ -111,7 +111,8 @@ test('signs in, keeps the link, and forgets on sign-out', { timeout: 300_000 }, 
   const account = await call(app, 'get_account');
   assert.equal(account.email, 'ada@example.com');
   assert.ok(!JSON.stringify(account).includes('secret-token'));
-  if (process.env.SCREENSHOT) writeFileSync(process.env.SCREENSHOT, await app.screenshot());
+  if (process.env.SCREENSHOTS)
+    writeFileSync(`${process.env.SCREENSHOTS}/account.png`, await app.screenshot());
 
   // Windows always has a credential store; a bare Linux has none, and says so.
   if (process.platform === 'win32') assert.equal(account.remembered, true);

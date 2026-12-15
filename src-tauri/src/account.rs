@@ -380,8 +380,9 @@ mod tests {
         Account::new(Box::new(vault.clone()), Box::new(|_| {}))
     }
 
+    /// Up to 20 seconds: Windows takes 2 to report a closed port.
     fn eventually(what: &str, check: impl Fn() -> bool) {
-        for _ in 0..200 {
+        for _ in 0..800 {
             if check() {
                 return;
             }

@@ -44,7 +44,8 @@ test('sees the screen, and controls it only while allowed', { timeout: 300_000 }
   // The window itself works, and its calls are answered.
   await eventually(() => button('Capture'), true);
   await eventually(() => app.run('return Boolean(document.querySelector("main img"))'), true);
-  if (process.env.SCREENSHOT) writeFileSync(process.env.SCREENSHOT, await app.screenshot());
+  if (process.env.SCREENSHOTS)
+    writeFileSync(`${process.env.SCREENSHOTS}/screen.png`, await app.screenshot());
 
   // Another program over the whole screen, so nothing else is clicked.
   const browser = await chromium.launch({
