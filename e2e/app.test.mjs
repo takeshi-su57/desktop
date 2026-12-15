@@ -77,10 +77,11 @@ async function useComputer(t, scale) {
   await eventually(() => inTarget('document.activeElement.tagName'), 'TEXTAREA');
   // The pointer lands where the capture said it would (2 px for rounding).
   // The window can be smaller than the screen (the Windows taskbar), so compare on the screen.
-  const size = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().size);
-  await inTarget(
-    'addEventListener("mousemove", (e) => (window.at = [screenX + e.clientX, screenY + e.clientY])); 0',
-  );
+  const [size, origin] = await app.evaluate(({ screen }) => [
+    screen.getPrimaryDisplay().size,
+    globalThis.target.getContentBounds(),
+  ]);
+  await inTarget('addEventListener("mousemove", (e) => (window.at = [e.clientX, e.clientY])); 0');
   for (const [fx, fy] of [
     [0.25, 0.125],
     [0.9, 0.9],
@@ -95,7 +96,8 @@ async function useComputer(t, scale) {
     });
     await eventually(() => inTarget('Boolean(window.at)'), true);
     await new Promise((resolve) => setTimeout(resolve, 200));
-    const [x, y] = await inTarget('window.at');
+    const [clientX, clientY] = await inTarget('window.at');
+    const [x, y] = [origin.x + clientX, origin.y + clientY];
     assert.ok(
       Math.abs(x - size.width * fx) <= 2 && Math.abs(y - size.height * fy) <= 2,
       `pointer at ${x}, ${y}, expected ${size.width * fx}, ${size.height * fy}; ` +
@@ -112,7 +114,9 @@ async function useComputer(t, scale) {
   await act({ type: 'press', captureId, keys: 'backspace' });
   await eventually(value, '');
 
-  await act({ type: 'scroll', captureId, x: 5, y: 5, direction: 'down', amount: 3 });
+  // Well inside the window: its outer pixels are the resize edge.
+  const beside = { x: Math.floor(width / 10), y: Math.floor(height / 10) };
+  await act({ type: 'scroll', captureId, ...beside, direction: 'down', amount: 3 });
   await eventually(() => inTarget('scrollY > 50'), true);
 
   // The stop keys, pressed on the real keyboard path, turn control off.
