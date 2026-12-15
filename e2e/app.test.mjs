@@ -44,6 +44,7 @@ test('sees the screen, and controls it only while allowed', { timeout: 300_000 }
   // The window itself works, and its calls are answered.
   await eventually(() => button('Capture'), true);
   await eventually(() => app.run('return Boolean(document.querySelector("main img"))'), true);
+  if (process.env.SCREENSHOTS) await new Promise((done) => setTimeout(done, 1000)); // let it paint
   if (process.env.SCREENSHOTS)
     writeFileSync(`${process.env.SCREENSHOTS}/screen.png`, await app.screenshot());
 

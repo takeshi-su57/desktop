@@ -111,6 +111,7 @@ test('signs in, keeps the link, and forgets on sign-out', { timeout: 300_000 }, 
   const account = await call(app, 'get_account');
   assert.equal(account.email, 'ada@example.com');
   assert.ok(!JSON.stringify(account).includes('secret-token'));
+  if (process.env.SCREENSHOTS) await new Promise((done) => setTimeout(done, 1000)); // let it paint
   if (process.env.SCREENSHOTS)
     writeFileSync(`${process.env.SCREENSHOTS}/account.png`, await app.screenshot());
 
