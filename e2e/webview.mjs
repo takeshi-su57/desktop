@@ -9,12 +9,13 @@ const APP = resolve(
     `src-tauri/target/release/luckyplans-desktop${process.platform === 'win32' ? '.exe' : ''}`,
 );
 
+// Up to 3 minutes: the web view's very first start on a fresh Windows takes long.
 async function retry(work) {
   for (let i = 0; ; i++) {
     try {
       return await work();
     } catch (err) {
-      if (i === 60) throw err;
+      if (i === 360) throw err;
       await new Promise((done) => setTimeout(done, 500));
     }
   }

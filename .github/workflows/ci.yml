@@ -60,5 +60,5 @@ jobs:
         if: runner.os == 'Linux'
         run: npx playwright-core install --with-deps chromium
       - name: Use the real mouse and keyboard
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: ${{ matrix.run }} npm run test:e2e

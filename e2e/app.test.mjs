@@ -22,7 +22,7 @@ async function eventually(read, expected) {
   assert.equal(value, expected);
 }
 
-test('sees the screen, and controls it only while allowed', { timeout: 120_000 }, async (t) => {
+test('sees the screen, and controls it only while allowed', { timeout: 300_000 }, async (t) => {
   const app = await openApp();
   t.after(() => app.stop());
 
