@@ -22,10 +22,16 @@ async function eventually(read, expected) {
   assert.equal(value, expected);
 }
 
-test('captures the screen and controls it only while allowed', { timeout: 90_000 }, async (t) => {
+for (const scale of [1, 1.5])
+  test(`sees and controls the screen at ${scale * 100}% scaling`, { timeout: 90_000 }, (t) =>
+    useComputer(t, scale),
+  );
+
+async function useComputer(t, scale) {
   const app = await _electron.launch({
     args: [
       '.',
+      `--force-device-scale-factor=${scale}`,
       `--user-data-dir=${mkdtempSync(join(tmpdir(), 'luckyplans-e2e-'))}`,
       ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
     ],
@@ -70,10 +76,11 @@ test('captures the screen and controls it only while allowed', { timeout: 90_000
   await act({ type: 'click', ...middle });
   await eventually(() => inTarget('document.activeElement.tagName'), 'TEXTAREA');
   // The pointer lands where the capture said it would (2 px for rounding).
-  const size = await inTarget(
-    '({ width: innerWidth, height: innerHeight, dpr: devicePixelRatio })',
+  // The window can be smaller than the screen (the Windows taskbar), so compare on the screen.
+  const size = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().size);
+  await inTarget(
+    'addEventListener("mousemove", (e) => (window.at = [screenX + e.clientX, screenY + e.clientY])); 0',
   );
-  await inTarget('addEventListener("mousemove", (e) => (window.at = [e.clientX, e.clientY])); 0');
   for (const [fx, fy] of [
     [0.25, 0.125],
     [0.9, 0.9],
@@ -112,4 +119,4 @@ test('captures the screen and controls it only while allowed', { timeout: 90_000
   await act({ type: 'press', captureId, keys: 'ctrl+shift+f12' });
   await eventually(async () => (await call('getControl')).value.allowed, false);
   assert.equal((await call('runAction', { type: 'click', ...middle })).ok, false);
-});
+}
