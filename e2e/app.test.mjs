@@ -59,14 +59,19 @@ test('sees the screen, and controls it only while allowed', { timeout: 300_000 }
   const target = await (await browser.newContext({ viewport: null })).newPage();
   await target.setContent(TARGET);
   await target.bringToFront();
-  await new Promise((done) => setTimeout(done, 1500));
 
   const displays = (await call('list_displays')).value;
   const display = displays.find((d) => d.primary) ?? displays[0];
-  const shot = await call('capture', { displayId: display.id });
-  assert.ok(shot.value, shot.error);
-  const { id: captureId, width, height, image } = shot.value;
-  assert.ok(image.length > 1000);
+  const look = async () => {
+    const shot = await call('capture', { displayId: display.id });
+    assert.ok(shot.value, shot.error);
+    assert.ok(shot.value.image.length > 1000);
+    // What is on the screen, for when something below fails (CI keeps it).
+    const jpeg = Buffer.from(shot.value.image.split(',')[1], 'base64');
+    writeFileSync('src-tauri/target/e2e-screen.jpg', jpeg);
+    return shot.value;
+  };
+  let { id: captureId, width, height } = await look();
   const at = (fx, fy) => ({ captureId, x: Math.floor(width * fx), y: Math.floor(height * fy) });
   const act = async (action) => {
     assert.equal((await call('run_action', { action })).error, undefined);
@@ -84,6 +89,13 @@ test('sees the screen, and controls it only while allowed', { timeout: 300_000 }
     addEventListener('mousemove', (e) => (window.at = [e.screenX, e.screenY]));
     return [screen.width, screen.height];
   });
+  // A browser's first start can take long: go on once it notices the mouse.
+  for (let i = 0; !(await target.evaluate(() => window.at !== null)); i++) {
+    assert.ok(i < 20, 'the browser does not notice the mouse; see e2e-screen.jpg');
+    await act({ type: 'move', ...at(0.4, i % 2 ? 0.4 : 0.6) });
+    await new Promise((done) => setTimeout(done, 1000));
+    ({ id: captureId, width, height } = await look());
+  }
   for (const [fx, fy] of [
     [0.25, 0.2],
     [0.8, 0.85],
