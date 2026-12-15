@@ -20,10 +20,11 @@ jobs:
         include:
           - os: windows-latest
             run: ''
-          - os: ubuntu-latest
-            run: xvfb-run -a
+          # Older on purpose: the .deb also runs on newer systems.
+          - os: ubuntu-24.04
+            run: xvfb-run -a -s '-screen 0 1920x1080x24'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -33,19 +34,46 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $(cat docker/linux-packages.txt)
+      - run: rustup toolchain install stable --profile minimal -c rustfmt -c clippy && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
       - run: npm ci
       - run: npm run check
-      - name: Use the real mouse and keyboard
-        run: ${{ matrix.run }} npm run test:e2e
-      - name: Package
+      - name: Installer
         run: npm run dist
-      - name: Test the packaged app
-        run: ${{ matrix.run }} npm run test:packaged
       - uses: actions/upload-artifact@v7
         with:
           name: luckyplans-${{ runner.os }}
           path: |
-            release/*.exe
-            release/*.AppImage
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/deb/*.deb
           retention-days: 14
           if-no-files-found: error
+      - name: The installed app opens its window
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $setup = Get-Item src-tauri/target/release/bundle/nsis/*-setup.exe
+          Start-Process $setup -ArgumentList '/S' -Wait
+          $app = Start-Process "$env:LOCALAPPDATA/LuckyPlans/luckyplans-desktop.exe" -PassThru
+          # The page has a process of its own once it is shown.
+          while (-not (Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe' and commandline like '%type=renderer%' and commandline like '%luckyplans%'")) {
+            if ($app.HasExited) { throw "The app ended with code $($app.ExitCode)" }
+            Start-Sleep 1
+          }
+          taskkill /pid $app.Id /t /f
+      - name: Browser for the test
+        if: runner.os == 'Linux'
+        run: npx playwright-core install --with-deps chromium
+      - run: npm run build:e2e
+      - name: Use the real mouse and keyboard
+        timeout-minutes: 8
+        run: ${{ matrix.run }} npm run test:e2e

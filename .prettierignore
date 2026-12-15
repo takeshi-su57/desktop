@@ -1,4 +1,4 @@
-out
-release
-coverage
+dist
 package-lock.json
+src-tauri/target
+src-tauri/gen

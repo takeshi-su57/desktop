@@ -7,12 +7,14 @@ hold from the first commit.
 
 - **The person's switch.** Control is off at every start, is never saved, and
   is turned on only by a click in our window.
-- **Stop from anywhere.** Ctrl+Shift+F12 turns control off. If those keys
-  cannot be registered, control cannot be turned on.
-- **One gate.** Every action goes through `ComputerController.run`, whoever
+- **Stop from anywhere.** Ctrl+Shift+F12 turns control off, also in the middle
+  of a long text. If those keys cannot be registered, control
+  cannot be turned on.
+- **One gate.** Every action goes through `Controller::run`, whoever
   asks. Checks are made there, right before the action, and not in the window.
 - **Decided on what is shown.** An action names the newest capture, at most 2
-  minutes old, and points must be inside it.
+  minutes old, and points must be inside it. Before a click the app checks that
+  the pointer really is there; if not, it does not click.
 - **A short list of actions.** No shell commands, no file access, no scripts.
   Keys come from a list, without the Windows key.
 - **Limits.** At most 60 actions a minute.
@@ -31,18 +33,19 @@ Nothing outside the computer can ask for an action today. Before that changes:
   action again: it has the last word;
 - sending captures to the server gets its own switch, off by default;
 - text on the screen is data, never instructions;
-- the sign-in token is kept with Electron's `safeStorage`, in the main process.
+- the sign-in token stays in the Rust core and is kept in the system's
+  credential store.
 
 ## Code
 
-- The window is sandboxed, with context isolation and no Node. It reaches the
-  main process only through the calls in `src/shared/ipc.ts`, and the main
-  process checks that each call comes from our own page.
-- The window loads only its own files: strict CSP, no navigation, no pop-ups,
-  no web permissions.
-- The package's Electron fuses turn off running as Node, `NODE_OPTIONS` and
-  inspect flags, and load code only from the integrity-checked archive
-  (integrity is enforced on Windows).
-- Native code: one prebuilt library, `@nut-tree-fork/libnut-*`, pinned to an
-  exact version. Read the changes before updating it.
+- The window is untrusted ground: it reaches the core only through the commands
+  in `src-tauri/src/lib.rs`, and the core checks every argument itself.
+- From Tauri the window may only listen to events
+  (`src-tauri/capabilities/main.json`). No shell, file system or HTTP plugin is
+  installed; a new plugin or permission needs a reason in the PR.
+- The window shows only its own files: strict CSP, no navigation elsewhere.
+- The `e2e` build feature opens a debugging port for the test. Installers are
+  built without it.
+- `unsafe` Rust is denied. The one exception is the Windows call that places the
+  pointer (`input.rs`).
 - This repository is public: no keys, tokens or private addresses.

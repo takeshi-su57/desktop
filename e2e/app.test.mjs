@@ -1,99 +1,136 @@
-// Runs the built app on a real screen and lets it use the real mouse and
-// keyboard on a second window. On Linux without a screen: xvfb-run -a npm run test:e2e
+// Drives the app that `npm run build:e2e` built and lets it use the real mouse and
+// keyboard on a browser window that fills the screen. It takes over the mouse
+// for a few seconds; on Linux use scripts/linux.sh.
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { writeFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { _electron } from 'playwright-core';
+import { chromium } from 'playwright-core';
+import { openApp } from './webview.mjs';
 
-const TARGET = `data:text/html,${encodeURIComponent(`
+const TARGET = `
   <body style="margin:0;height:5000px">
-    <textarea style="position:fixed;left:25vw;top:25vh;width:50vw;height:50vh"></textarea>
-  </body>`)}`;
+    <textarea spellcheck="false" style="position:fixed;left:25vw;top:25vh;width:50vw;height:50vh"></textarea>
+  </body>`;
 
 async function eventually(read, expected) {
   let value;
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 60; i++) {
     value = await read();
     if (value === expected) return;
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((done) => setTimeout(done, 100));
   }
   assert.equal(value, expected);
 }
 
-test('captures the screen and controls it only while allowed', { timeout: 90_000 }, async (t) => {
-  const app = await _electron.launch({
-    args: [
-      '.',
-      `--user-data-dir=${mkdtempSync(join(tmpdir(), 'luckyplans-e2e-'))}`,
-      ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
-    ],
+test('sees the screen, and controls it only while allowed', { timeout: 300_000 }, async (t) => {
+  const app = await openApp();
+  t.after(() => app.stop());
+
+  /** A call to the Rust side, as the window makes it: { value } or { error }. */
+  const call = (command, args = {}) =>
+    app.run(
+      `try { return { value: await window.__TAURI_INTERNALS__.invoke(args[0], args[1]) }; }
+       catch (err) { return { error: String(err) }; }`,
+      command,
+      args,
+    );
+  const button = (name) =>
+    app.run(
+      `const found = [...document.querySelectorAll('button')].find((b) => b.textContent === args[0]);
+       if (!found || found.disabled) return false; found.click(); return true;`,
+      name,
+    );
+
+  // The window itself works, and its calls are answered.
+  await eventually(() => button('Capture'), true);
+  await eventually(() => app.run('return Boolean(document.querySelector("main img"))'), true);
+  if (process.env.SCREENSHOT) writeFileSync(process.env.SCREENSHOT, await app.screenshot());
+
+  // Another program over the whole screen, so nothing else is clicked.
+  const browser = await chromium.launch({
+    headless: false,
+    channel: process.platform === 'win32' ? 'msedge' : undefined,
+    args: ['--kiosk', '--window-position=0,0', '--window-size=1920,1080'],
+    chromiumSandbox: false,
   });
-  t.after(() => app.close());
-  const page = await app.firstWindow();
-  await page.getByRole('button', { name: 'Allow control' }).waitFor();
-  assert.equal(await page.evaluate(() => typeof window.require), 'undefined');
+  t.after(() => browser.close());
+  const target = await (await browser.newContext({ viewport: null })).newPage();
+  await target.setContent(TARGET);
+  await target.bringToFront();
+  await new Promise((done) => setTimeout(done, 1500));
 
-  // A window of ours over the whole screen, so nothing else is clicked.
-  await app.evaluate(async ({ BrowserWindow, screen }, url) => {
-    const target = new BrowserWindow({
-      ...screen.getPrimaryDisplay().bounds,
-      frame: false,
-      alwaysOnTop: true,
-    });
-    globalThis.target = target;
-    await target.loadURL(url);
-    target.focus();
-  }, TARGET);
-  const inTarget = (code) =>
-    app.evaluate((_electron, js) => globalThis.target.webContents.executeJavaScript(js), code);
-
-  const call = (method, ...args) =>
-    page.evaluate(([name, rest]) => window.desktop[name](...rest), [method, args]);
-  const displays = (await call('listDisplays')).value;
-  const shot = await call('capture', displays.find((d) => d.primary).id);
-  assert.ok(shot.ok, shot.error);
+  const displays = (await call('list_displays')).value;
+  const display = displays.find((d) => d.primary) ?? displays[0];
+  const shot = await call('capture', { displayId: display.id });
+  assert.ok(shot.value, shot.error);
   const { id: captureId, width, height, image } = shot.value;
   assert.ok(image.length > 1000);
-
-  const middle = { captureId, x: Math.floor(width / 2), y: Math.floor(height / 2) };
+  const at = (fx, fy) => ({ captureId, x: Math.floor(width * fx), y: Math.floor(height * fy) });
   const act = async (action) => {
-    const result = await call('runAction', action);
-    assert.ok(result.ok, result.error);
+    assert.equal((await call('run_action', { action })).error, undefined);
   };
+  const refusal = async (action) => (await call('run_action', { action })).error;
 
-  const refused = await call('runAction', { type: 'click', ...middle });
-  assert.equal(refused.error, 'Computer control is off.');
+  assert.equal(await refusal({ type: 'click', ...at(0.5, 0.5) }), 'Computer control is off.');
 
-  assert.ok((await call('setControlAllowed', true)).ok);
-  await act({ type: 'click', ...middle });
-  await eventually(() => inTarget('document.activeElement.tagName'), 'TEXTAREA');
-  // The click landed where the capture said it would (2 px for rounding).
-  await inTarget('addEventListener("mousemove", (e) => (window.at = [e.clientX, e.clientY])); 0');
-  await act({ type: 'move', captureId, x: Math.floor(width / 4), y: Math.floor(height / 8) });
-  await eventually(
-    () =>
-      inTarget(
-        'Boolean(window.at) && Math.abs(at[0] - innerWidth / 4) <= 2 && Math.abs(at[1] - innerHeight / 8) <= 2',
-      ),
-    true,
-  );
-  const value = () => inTarget('document.querySelector("textarea").value');
-  // Every printable character, so a wrong one never goes unnoticed.
+  await eventually(() => button('Allow control'), true);
+  await eventually(async () => (await call('get_control')).value.allowed, true);
+
+  // The pointer lands where the capture said it would (2 px for rounding).
+  const size = await target.evaluate(() => {
+    window.at = null;
+    addEventListener('mousemove', (e) => (window.at = [e.screenX, e.screenY]));
+    return [screen.width, screen.height];
+  });
+  for (const [fx, fy] of [
+    [0.25, 0.2],
+    [0.8, 0.85],
+    [0.1, 0.5],
+  ]) {
+    await target.evaluate(() => (window.at = null));
+    await act({ type: 'move', ...at(fx, fy) });
+    await eventually(() => target.evaluate(() => window.at !== null), true);
+    await new Promise((done) => setTimeout(done, 150));
+    const [x, y] = await target.evaluate(() => window.at);
+    assert.ok(
+      Math.abs(x - size[0] * fx) <= 2 && Math.abs(y - size[1] * fy) <= 2,
+      `pointer at ${x}, ${y} for ${fx}, ${fy} of ${size}; capture ${width} x ${height}`,
+    );
+  }
+
+  await act({ type: 'click', ...at(0.5, 0.5) });
+  await eventually(() => target.evaluate(() => document.activeElement.tagName), 'TEXTAREA');
+  const value = () => target.evaluate(() => document.querySelector('textarea').value);
+
+  // Every printable character and some beyond, so a wrong one never goes unnoticed.
   const ascii = String.fromCharCode(...Array.from({ length: 95 }, (_, i) => 32 + i));
-  const text = `Hello, World!\n${ascii}${process.platform === 'win32' ? ' é ü 日本' : ''}`;
+  const text = `Hello, World!\n${ascii} é ü ñ € 日本 я`;
   await act({ type: 'type', captureId, text });
   await eventually(value, text);
+
+  await target.evaluate(() => {
+    window.events = [];
+    for (const name of ['dblclick', 'contextmenu'])
+      addEventListener(name, (e) => {
+        e.preventDefault();
+        window.events.push(name);
+      });
+  });
+  await act({ type: 'double_click', ...at(0.5, 0.5) });
+  await eventually(() => target.evaluate(() => window.events.join()), 'dblclick');
+  await act({ type: 'right_click', ...at(0.5, 0.5) });
+  await eventually(() => target.evaluate(() => window.events.join()), 'dblclick,contextmenu');
+
   await act({ type: 'press', captureId, keys: 'ctrl+a' });
   await act({ type: 'press', captureId, keys: 'backspace' });
   await eventually(value, '');
 
-  await act({ type: 'scroll', captureId, x: 5, y: 5, direction: 'down', amount: 3 });
-  await eventually(() => inTarget('scrollY > 50'), true);
+  // Beside the text field, and below the browser's own bars.
+  await act({ type: 'scroll', ...at(0.1, 0.6), direction: 'down', amount: 3 });
+  await eventually(() => target.evaluate(() => scrollY > 50), true);
 
-  // The stop keys, pressed on the real keyboard path, turn control off.
+  // The stop keys, pressed as real keys while another program is in front.
   await act({ type: 'press', captureId, keys: 'ctrl+shift+f12' });
-  await eventually(async () => (await call('getControl')).value.allowed, false);
-  assert.equal((await call('runAction', { type: 'click', ...middle })).ok, false);
+  await eventually(async () => (await call('get_control')).value.allowed, false);
+  assert.equal(await refusal({ type: 'click', ...at(0.5, 0.5) }), 'Computer control is off.');
 });
