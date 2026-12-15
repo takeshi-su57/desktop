@@ -125,7 +125,8 @@ test('sees the screen, and controls it only while allowed', { timeout: 300_000 }
   await act({ type: 'press', captureId, keys: 'backspace' });
   await eventually(value, '');
 
-  await act({ type: 'scroll', ...at(0.1, 0.1), direction: 'down', amount: 3 });
+  // Beside the text field, and below the browser's own bars.
+  await act({ type: 'scroll', ...at(0.1, 0.6), direction: 'down', amount: 3 });
   await eventually(() => target.evaluate(() => scrollY > 50), true);
 
   // The stop keys, pressed as real keys while another program is in front.
