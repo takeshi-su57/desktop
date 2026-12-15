@@ -6,7 +6,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig(
-  { ignores: ['out/**', 'release/**', 'coverage/**'] },
+  { ignores: ['dist/**', 'src-tauri/**'] },
   js.configs.recommended,
   tseslint.configs.strictTypeChecked,
   {

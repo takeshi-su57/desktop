@@ -21,9 +21,9 @@ jobs:
           - os: windows-latest
             run: ''
           - os: ubuntu-latest
-            run: xvfb-run -a
+            run: xvfb-run -a -s '-screen 0 1920x1080x24'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -33,19 +33,29 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $(cat docker/linux-packages.txt)
+      - run: rustup toolchain install stable --profile minimal -c rustfmt -c clippy && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
       - run: npm ci
       - run: npm run check
+      - name: Installer
+        run: npm run dist
+      - name: Browser for the test
+        if: runner.os == 'Linux'
+        run: npx playwright-core install --with-deps chromium
       - name: Use the real mouse and keyboard
         run: ${{ matrix.run }} npm run test:e2e
-      - name: Package
-        run: npm run dist
-      - name: Test the packaged app
-        run: ${{ matrix.run }} npm run test:packaged
       - uses: actions/upload-artifact@v7
         with:
           name: luckyplans-${{ runner.os }}
           path: |
-            release/*.exe
-            release/*.AppImage
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/deb/*.deb
           retention-days: 14
           if-no-files-found: error
