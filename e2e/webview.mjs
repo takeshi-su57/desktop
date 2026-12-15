@@ -1,6 +1,6 @@
 // Starts the built app and runs JavaScript in its window, the way each
 // system's web view allows it: WebDriver on Linux, DevTools on Windows.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright-core';
 
@@ -26,31 +26,40 @@ export const openApp = () => (process.platform === 'win32' ? openWindows() : ope
 async function openWindows() {
   const port = 9333;
   const child = spawn(APP, [], {
-    stdio: 'inherit',
+    stdio: 'ignore',
     env: {
       ...process.env,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
     },
   });
-  const browser = await retry(() => chromium.connectOverCDP(`http://127.0.0.1:${port}`));
-  const page = await retry(async () => {
-    const found = browser.contexts()[0].pages()[0];
-    if (!found) throw new Error('no window');
-    await found.waitForSelector('h1', { timeout: 1000 });
-    return found;
-  });
-  return {
-    run: (body, ...args) =>
-      page.evaluate(
-        ([code, rest]) => new Function('args', `return (async () => {${code}})()`)(rest),
-        [body, args],
-      ),
-    screenshot: async () => page.screenshot(),
-    stop: async () => {
-      await browser.close().catch(() => undefined);
-      child.kill();
-    },
+  child.on('exit', (code) => console.info(`the app ended with code ${code}`));
+  let browser;
+  const stop = async () => {
+    await browser?.close().catch(() => undefined);
+    // With its web view processes.
+    spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f']);
   };
+  try {
+    browser = await retry(() => chromium.connectOverCDP(`http://127.0.0.1:${port}`));
+    const page = await retry(async () => {
+      const found = browser.contexts()[0].pages()[0];
+      if (!found) throw new Error('the app has no window');
+      await found.waitForSelector('h1', { timeout: 1000 });
+      return found;
+    });
+    return {
+      run: (body, ...args) =>
+        page.evaluate(
+          ([code, rest]) => new Function('args', `return (async () => {${code}})()`)(rest),
+          [body, args],
+        ),
+      screenshot: () => page.screenshot(),
+      stop,
+    };
+  } catch (err) {
+    await stop();
+    throw err;
+  }
 }
 
 async function openLinux() {

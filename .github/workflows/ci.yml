@@ -20,7 +20,8 @@ jobs:
         include:
           - os: windows-latest
             run: ''
-          - os: ubuntu-latest
+          # Older on purpose: the .deb also runs on newer systems.
+          - os: ubuntu-24.04
             run: xvfb-run -a -s '-screen 0 1920x1080x24'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -42,15 +43,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          cache-on-failure: true
       - run: npm ci
       - run: npm run check
       - name: Installer
         run: npm run dist
-      - name: Browser for the test
-        if: runner.os == 'Linux'
-        run: npx playwright-core install --with-deps chromium
-      - name: Use the real mouse and keyboard
-        run: ${{ matrix.run }} npm run test:e2e
       - uses: actions/upload-artifact@v7
         with:
           name: luckyplans-${{ runner.os }}
@@ -59,3 +56,9 @@ jobs:
             src-tauri/target/release/bundle/deb/*.deb
           retention-days: 14
           if-no-files-found: error
+      - name: Browser for the test
+        if: runner.os == 'Linux'
+        run: npx playwright-core install --with-deps chromium
+      - name: Use the real mouse and keyboard
+        timeout-minutes: 5
+        run: ${{ matrix.run }} npm run test:e2e
