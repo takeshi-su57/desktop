@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            run: ''
+          - os: ubuntu-latest
+            run: xvfb-run -a
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - name: Use the real mouse and keyboard
+        run: ${{ matrix.run }} npm run test:e2e
+      - name: Package
+        run: npm run dist
+      - name: Test the packaged app
+        run: ${{ matrix.run }} npm run test:packaged
+      - uses: actions/upload-artifact@v7
+        with:
+          name: luckyplans-${{ runner.os }}
+          path: |
+            release/*.exe
+            release/*.AppImage
+          retention-days: 14
+          if-no-files-found: error

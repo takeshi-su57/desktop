@@ -1,0 +1,30 @@
+appId: xyz.luckyplans.desktop
+productName: LuckyPlans
+copyright: LuckyPlans
+directories:
+  output: release
+files:
+  - out/**
+  - package.json
+# The native input library ships prebuilt; nothing is compiled here.
+npmRebuild: false
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+win:
+  target: nsis
+  files:
+    - '!node_modules/@nut-tree-fork/libnut-linux'
+nsis:
+  # One click, for this person only: no admin rights needed.
+  oneClick: true
+  perMachine: false
+linux:
+  syncDesktopName: true
+  target: AppImage
+  category: Utility
+  files:
+    - '!node_modules/@nut-tree-fork/libnut-win32'

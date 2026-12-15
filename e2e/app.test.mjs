@@ -1,0 +1,99 @@
+// Runs the built app on a real screen and lets it use the real mouse and
+// keyboard on a second window. On Linux without a screen: xvfb-run -a npm run test:e2e
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { _electron } from 'playwright-core';
+
+const TARGET = `data:text/html,${encodeURIComponent(`
+  <body style="margin:0;height:5000px">
+    <textarea style="position:fixed;left:25vw;top:25vh;width:50vw;height:50vh"></textarea>
+  </body>`)}`;
+
+async function eventually(read, expected) {
+  let value;
+  for (let i = 0; i < 50; i++) {
+    value = await read();
+    if (value === expected) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal(value, expected);
+}
+
+test('captures the screen and controls it only while allowed', { timeout: 90_000 }, async (t) => {
+  const app = await _electron.launch({
+    args: [
+      '.',
+      `--user-data-dir=${mkdtempSync(join(tmpdir(), 'luckyplans-e2e-'))}`,
+      ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+    ],
+  });
+  t.after(() => app.close());
+  const page = await app.firstWindow();
+  await page.getByRole('button', { name: 'Allow control' }).waitFor();
+  assert.equal(await page.evaluate(() => typeof window.require), 'undefined');
+
+  // A window of ours over the whole screen, so nothing else is clicked.
+  await app.evaluate(async ({ BrowserWindow, screen }, url) => {
+    const target = new BrowserWindow({
+      ...screen.getPrimaryDisplay().bounds,
+      frame: false,
+      alwaysOnTop: true,
+    });
+    globalThis.target = target;
+    await target.loadURL(url);
+    target.focus();
+  }, TARGET);
+  const inTarget = (code) =>
+    app.evaluate((_electron, js) => globalThis.target.webContents.executeJavaScript(js), code);
+
+  const call = (method, ...args) =>
+    page.evaluate(([name, rest]) => window.desktop[name](...rest), [method, args]);
+  const displays = (await call('listDisplays')).value;
+  const shot = await call('capture', displays.find((d) => d.primary).id);
+  assert.ok(shot.ok, shot.error);
+  const { id: captureId, width, height, image } = shot.value;
+  assert.ok(image.length > 1000);
+
+  const middle = { captureId, x: Math.floor(width / 2), y: Math.floor(height / 2) };
+  const act = async (action) => {
+    const result = await call('runAction', action);
+    assert.ok(result.ok, result.error);
+  };
+
+  const refused = await call('runAction', { type: 'click', ...middle });
+  assert.equal(refused.error, 'Computer control is off.');
+
+  assert.ok((await call('setControlAllowed', true)).ok);
+  await act({ type: 'click', ...middle });
+  await eventually(() => inTarget('document.activeElement.tagName'), 'TEXTAREA');
+  // The click landed where the capture said it would (2 px for rounding).
+  await inTarget('addEventListener("mousemove", (e) => (window.at = [e.clientX, e.clientY])); 0');
+  await act({ type: 'move', captureId, x: Math.floor(width / 4), y: Math.floor(height / 8) });
+  await eventually(
+    () =>
+      inTarget(
+        'Boolean(window.at) && Math.abs(at[0] - innerWidth / 4) <= 2 && Math.abs(at[1] - innerHeight / 8) <= 2',
+      ),
+    true,
+  );
+  const value = () => inTarget('document.querySelector("textarea").value');
+  // Every printable character, so a wrong one never goes unnoticed.
+  const ascii = String.fromCharCode(...Array.from({ length: 95 }, (_, i) => 32 + i));
+  const text = `Hello, World!\n${ascii}${process.platform === 'win32' ? ' é ü 日本' : ''}`;
+  await act({ type: 'type', captureId, text });
+  await eventually(value, text);
+  await act({ type: 'press', captureId, keys: 'ctrl+a' });
+  await act({ type: 'press', captureId, keys: 'backspace' });
+  await eventually(value, '');
+
+  await act({ type: 'scroll', captureId, x: 5, y: 5, direction: 'down', amount: 3 });
+  await eventually(() => inTarget('scrollY > 50'), true);
+
+  // The stop keys, pressed on the real keyboard path, turn control off.
+  await act({ type: 'press', captureId, keys: 'ctrl+shift+f12' });
+  await eventually(async () => (await call('getControl')).value.allowed, false);
+  assert.equal((await call('runAction', { type: 'click', ...middle })).ok, false);
+});

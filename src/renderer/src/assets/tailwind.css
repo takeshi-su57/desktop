@@ -1,0 +1,18 @@
+@import 'tailwindcss';
+
+/* A small subset of the fe tokens (fe/styles/globals.css, fe/docs/design-system.md). */
+@theme {
+  --color-primary: #087a50;
+  --color-primary-foreground: #ffffff;
+  --color-accent: #f59b24;
+  --font-sans: ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  @apply bg-white font-sans text-sm text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100;
+}
