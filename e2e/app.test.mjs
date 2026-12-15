@@ -69,16 +69,32 @@ test('captures the screen and controls it only while allowed', { timeout: 90_000
   assert.ok((await call('setControlAllowed', true)).ok);
   await act({ type: 'click', ...middle });
   await eventually(() => inTarget('document.activeElement.tagName'), 'TEXTAREA');
-  // The click landed where the capture said it would (2 px for rounding).
-  await inTarget('addEventListener("mousemove", (e) => (window.at = [e.clientX, e.clientY])); 0');
-  await act({ type: 'move', captureId, x: Math.floor(width / 4), y: Math.floor(height / 8) });
-  await eventually(
-    () =>
-      inTarget(
-        'Boolean(window.at) && Math.abs(at[0] - innerWidth / 4) <= 2 && Math.abs(at[1] - innerHeight / 8) <= 2',
-      ),
-    true,
+  // The pointer lands where the capture said it would (2 px for rounding).
+  const size = await inTarget(
+    '({ width: innerWidth, height: innerHeight, dpr: devicePixelRatio })',
   );
+  await inTarget('addEventListener("mousemove", (e) => (window.at = [e.clientX, e.clientY])); 0');
+  for (const [fx, fy] of [
+    [0.25, 0.125],
+    [0.9, 0.9],
+    [0.02, 0.5],
+  ]) {
+    await inTarget('window.at = null');
+    await act({
+      type: 'move',
+      captureId,
+      x: Math.floor(width * fx),
+      y: Math.floor(height * fy),
+    });
+    await eventually(() => inTarget('Boolean(window.at)'), true);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const [x, y] = await inTarget('window.at');
+    assert.ok(
+      Math.abs(x - size.width * fx) <= 2 && Math.abs(y - size.height * fy) <= 2,
+      `pointer at ${x}, ${y}, expected ${size.width * fx}, ${size.height * fy}; ` +
+        JSON.stringify({ size, capture: { width, height } }),
+    );
+  }
   const value = () => inTarget('document.querySelector("textarea").value');
   // Every printable character, so a wrong one never goes unnoticed.
   const ascii = String.fromCharCode(...Array.from({ length: 95 }, (_, i) => 32 + i));
