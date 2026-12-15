@@ -45,12 +45,9 @@ const SHIFTED: Record<string, string> = Object.fromEntries(
 
 /**
  * Typing on X11 goes key by key: the library's own typeString drops Shift for
- * symbols there ("!" comes out as "1"), silently. Text with a character that
- * has no key is refused before anything is typed.
+ * symbols there ("!" comes out as "1"), silently.
  */
 function typeByKeys(native: Libnut, text: string): void {
-  if (!/^[\x20-\x7e\r\n\t]*$/.test(text))
-    throw new Error('On Linux only plain English letters, digits and symbols can be typed.');
   for (const char of text.replaceAll('\r\n', '\n')) {
     if (char === '\n' || char === '\r') native.keyTap('enter', []);
     else if (char === '\t') native.keyTap('tab', []);
@@ -80,6 +77,9 @@ export function loadInputDriver(): InputDriver {
       native.scrollMouse(0, -notches * NOTCH);
     },
     type: (text) => {
+      // The library keeps one byte of each character: "\u672c" would be typed as ",".
+      if (!/^[\x20-\x7e\r\n\t]*$/.test(text))
+        throw new Error('Only plain English letters, digits and symbols can be typed for now.');
       if (process.platform === 'linux') {
         typeByKeys(native, text);
         return;

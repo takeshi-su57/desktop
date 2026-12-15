@@ -16,7 +16,8 @@ Today it can:
 No agent drives it yet and nothing is sent to the server: captures stay on the
 computer, and you try the actions by hand in the window.
 
-Works on Windows and on Linux with X11 (not Wayland). Built with Electron,
+Works on Windows and on Linux with X11 (not Wayland). Typing is limited to plain
+English letters, digits and symbols for now. Built with Electron,
 React 19, TypeScript and Tailwind CSS 4.
 
 ## Getting started

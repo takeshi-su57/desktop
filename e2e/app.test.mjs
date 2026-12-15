@@ -107,9 +107,12 @@ async function useComputer(t, scale) {
   const value = () => inTarget('document.querySelector("textarea").value');
   // Every printable character, so a wrong one never goes unnoticed.
   const ascii = String.fromCharCode(...Array.from({ length: 95 }, (_, i) => 32 + i));
-  const text = `Hello, World!\n${ascii}${process.platform === 'win32' ? ' é ü 日本' : ''}`;
+  const text = `Hello, World!\n${ascii}`;
   await act({ type: 'type', captureId, text });
   await eventually(value, text);
+  // What cannot be typed right is refused whole, not typed wrong.
+  assert.equal((await call('runAction', { type: 'type', captureId, text: 'caf\u00e9' })).ok, false);
+  assert.equal(await value(), text);
   await act({ type: 'press', captureId, keys: 'ctrl+a' });
   await act({ type: 'press', captureId, keys: 'backspace' });
   await eventually(value, '');
