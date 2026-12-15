@@ -1,4 +1,4 @@
-// Drives the built app (npm run dist) and lets it use the real mouse and
+// Drives the app that `npm run build:e2e` built and lets it use the real mouse and
 // keyboard on a browser window that fills the screen. It takes over the mouse
 // for a few seconds; on Linux use scripts/linux.sh.
 import assert from 'node:assert/strict';

@@ -45,13 +45,14 @@ put `scripts/linux.sh` in front: `scripts/linux.sh npm run check`.
 
 ## Scripts
 
-| Script             | What it does                                                           |
-| ------------------ | ---------------------------------------------------------------------- |
-| `npm run dev`      | Run the app; the window reloads itself, Rust changes restart the app   |
-| `npm run check`    | Types, lint and format of the window; clippy and tests of the core     |
-| `npm run dist`     | Installer in `src-tauri/target/release/bundle` (`.exe` or `.deb`)      |
-| `npm run test:e2e` | Use the real mouse and keyboard with the app that `npm run dist` built |
-| `npm run format`   | Format everything                                                      |
+| Script              | What it does                                                         |
+| ------------------- | -------------------------------------------------------------------- |
+| `npm run dev`       | Run the app; the window reloads itself, Rust changes restart the app |
+| `npm run check`     | Types, lint and format of the window; clippy and tests of the core   |
+| `npm run dist`      | Installer in `src-tauri/target/release/bundle` (`.exe` or `.deb`)    |
+| `npm run build:e2e` | Build the app for the end-to-end test                                |
+| `npm run test:e2e`  | Use the real mouse and keyboard with that build                      |
+| `npm run format`    | Format everything                                                    |
 
 `test:e2e` takes over the mouse and keyboard for a few seconds. On Linux run
 it with `scripts/linux.sh`, which has its own virtual screen.

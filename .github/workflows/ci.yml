@@ -56,9 +56,24 @@ jobs:
             src-tauri/target/release/bundle/deb/*.deb
           retention-days: 14
           if-no-files-found: error
+      - name: The installed app opens its window
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $setup = Get-Item src-tauri/target/release/bundle/nsis/*-setup.exe
+          Start-Process $setup -ArgumentList '/S' -Wait
+          $app = Start-Process "$env:LOCALAPPDATA/LuckyPlans/luckyplans-desktop.exe" -PassThru
+          # The page has a process of its own once it is shown.
+          while (-not (Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe' and commandline like '%type=renderer%' and commandline like '%luckyplans%'")) {
+            if ($app.HasExited) { throw "The app ended with code $($app.ExitCode)" }
+            Start-Sleep 1
+          }
+          taskkill /pid $app.Id /t /f
       - name: Browser for the test
         if: runner.os == 'Linux'
         run: npx playwright-core install --with-deps chromium
+      - run: npm run build:e2e
       - name: Use the real mouse and keyboard
         timeout-minutes: 8
         run: ${{ matrix.run }} npm run test:e2e

@@ -19,6 +19,7 @@
     "check:ui": "npm run typecheck && npm run lint && prettier --check .",
     "check:rust": "cargo fmt --check --manifest-path src-tauri/Cargo.toml && cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings && cargo test --locked --manifest-path src-tauri/Cargo.toml",
     "check": "npm run check:ui && npm run build:ui && npm run check:rust",
+    "build:e2e": "tauri build --debug --no-bundle --features e2e",
     "test:e2e": "node --test e2e/app.test.mjs",
     "tauri": "tauri"
   },

@@ -12,4 +12,4 @@
   without an error (see `BORROWED_KEY_PAUSE`), and enigo's absolute move on Windows knows only the
   main display (see `set_pointer`). These are timing bugs, so repeat the test.
 - TypeScript is pinned to 6.0.x because typescript-eslint does not support 7 yet.
-- Run `npm run check`, `npm run dist` and `npm run test:e2e` before opening a PR.
+- Run `npm run check`, `npm run build:e2e` and `npm run test:e2e` before opening a PR.

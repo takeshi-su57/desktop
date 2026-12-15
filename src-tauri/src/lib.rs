@@ -99,7 +99,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     )));
 
     // Made here, after the state its page asks for.
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
         .title("LuckyPlans")
         .inner_size(960.0, 760.0)
         .min_inner_size(640.0, 480.0)
@@ -108,8 +108,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             url.scheme() == "tauri"
                 || url.host_str() == Some("tauri.localhost")
                 || (cfg!(debug_assertions) && url.host_str() == Some("localhost"))
-        })
-        .build()?;
+        });
+    #[cfg(all(windows, feature = "e2e"))]
+    let window = window.additional_browser_args("--remote-debugging-port=9333");
+    window.build()?;
     Ok(())
 }
 

@@ -6,7 +6,7 @@ import { chromium } from 'playwright-core';
 
 const APP = resolve(
   process.env.APP ??
-    `src-tauri/target/release/luckyplans-desktop${process.platform === 'win32' ? '.exe' : ''}`,
+    'src-tauri/target/debug/luckyplans-desktop' + (process.platform === 'win32' ? '.exe' : ''),
 );
 
 // Up to 3 minutes: the web view's very first start on a fresh Windows takes long.
@@ -25,14 +25,7 @@ async function retry(work) {
 export const openApp = () => (process.platform === 'win32' ? openWindows() : openLinux());
 
 async function openWindows() {
-  const port = 9333;
-  const child = spawn(APP, [], {
-    stdio: 'ignore',
-    env: {
-      ...process.env,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
-    },
-  });
+  const child = spawn(APP, [], { stdio: 'ignore' });
   child.on('exit', (code) => console.info(`the app ended with code ${code}`));
   let browser;
   const stop = async () => {
@@ -41,7 +34,7 @@ async function openWindows() {
     spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f']);
   };
   try {
-    browser = await retry(() => chromium.connectOverCDP(`http://127.0.0.1:${port}`));
+    browser = await retry(() => chromium.connectOverCDP('http://127.0.0.1:9333'));
     const page = await retry(async () => {
       const found = browser.contexts()[0].pages()[0];
       if (!found) throw new Error('the app has no window');

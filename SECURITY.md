@@ -44,6 +44,8 @@ Nothing outside the computer can ask for an action today. Before that changes:
   (`src-tauri/capabilities/main.json`). No shell, file system or HTTP plugin is
   installed; a new plugin or permission needs a reason in the PR.
 - The window shows only its own files: strict CSP, no navigation elsewhere.
+- The `e2e` build feature opens a debugging port for the test. Installers are
+  built without it.
 - `unsafe` Rust is denied. The one exception is the Windows call that places the
   pointer (`input.rs`).
 - This repository is public: no keys, tokens or private addresses.

@@ -10,6 +10,11 @@ publish = false
 name = "luckyplans_desktop"
 crate-type = ["rlib"]
 
+[features]
+# Opens a debugging port in the Windows web view, so the end-to-end test can
+# drive the window. Never part of an installer.
+e2e = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
