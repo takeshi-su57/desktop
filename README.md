@@ -11,10 +11,12 @@ Today it can:
 - click, double-click, right-click, move, scroll, type and press keys on it,
   only while **Allow control** is on (off at every start;
   <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F12</kbd> stops it from anywhere),
-- show whether the LuckyPlans server answers.
+- sign in with a LuckyPlans account and keep a live link to the server while
+  signed in: it reconnects by itself, and shows the server's version.
 
-No agent drives it yet and nothing is sent to the server: captures stay on the
-computer, and you try the actions by hand in the window.
+No agent drives it yet. The link only receives the server's status: captures
+stay on the computer, the server cannot ask for an action, and you try the
+actions by hand in the window.
 
 Works on Windows 10/11 and on Linux with X11 (not Wayland).
 
@@ -68,10 +70,12 @@ src-tauri/            the core (Rust)
     screen.rs         eyes: displays, captures, capture pixel -> screen pixel
     input.rs          hands: the only file that uses the input library
     server.rs         server address and reachability
+    account.rs        who is signed in, the saved session, keeping the link open
+    api.rs            sign-in and the link itself (GraphQL over HTTP and WebSocket)
   capabilities/       what Tauri itself lets the window do
   tauri.conf.json     app, security and installer settings
 src/                  the window (React); api.ts has every call to the core
-e2e/                  test on a real screen
+e2e/                  tests on a real screen, and of signing in
 ```
 
 ## How an action works
@@ -85,6 +89,21 @@ e2e/                  test on a real screen
 
 A new action is added in `actions.rs` first, then in `controller.rs` and
 `src/api.ts`, with a case in the Rust tests and in `e2e/`.
+
+## Signing in and the server link
+
+1. `sign_in` sends email and password to the server's `signInWithPassword` and
+   gets a token. The password is not kept.
+2. The token goes to the system's credential store (Credential Manager on
+   Windows, the Secret Service on Linux), so the next start is signed in.
+   Without such a store it stays in memory only, and the window says so.
+3. While signed in, the app holds a `graphql-transport-ws` WebSocket open with
+   the `extensionStatus` subscription, the same the Chrome extension uses.
+   A lost link is tried again after 1, 2, 5, 10, 30, then every 60 seconds.
+4. When the server no longer accepts the token, the app signs out and asks to
+   sign in again. The server decides how long a token lives.
+
+Changing the server address signs out: a token is for one server.
 
 ## Configuration
 

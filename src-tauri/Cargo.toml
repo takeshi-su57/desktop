@@ -22,11 +22,13 @@ tauri-build = { version = "2", features = [] }
 base64 = "0.22"
 enigo = "0.6.1"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+keyring = "4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 ureq = "3"
 url = "2"
 uuid = { version = "1", features = ["v4"] }

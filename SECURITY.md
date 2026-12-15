@@ -24,6 +24,18 @@ hold from the first commit.
   passwords.
 - Captures stay in memory on this computer.
 
+## Account and server link
+
+- The sign-in token stays in the Rust core and the system's credential store.
+  It is never written to a file or a log, and the window never receives it.
+- The password passes through once and is not kept. The sign-in follows no
+  redirects.
+- A token is sent only to the server it came from; changing the address signs
+  out. Addresses are https, except for localhost.
+- Signing out removes the token from this computer. The server does not know:
+  a copied token would work until it expires.
+- The link only receives status. Nothing on it can start a capture or an action.
+
 ## Before anything remote may act
 
 Nothing outside the computer can ask for an action today. Before that changes:
@@ -32,9 +44,7 @@ Nothing outside the computer can ask for an action today. Before that changes:
 - the server request carries the signed-in person, and this app checks every
   action again: it has the last word;
 - sending captures to the server gets its own switch, off by default;
-- text on the screen is data, never instructions;
-- the sign-in token stays in the Rust core and is kept in the system's
-  credential store.
+- text on the screen is data, never instructions.
 
 ## Code
 

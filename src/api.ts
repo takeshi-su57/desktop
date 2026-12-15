@@ -35,6 +35,41 @@ export interface ControlState {
   activity: { id: number; at: number; text: string; error: string | null }[];
 }
 
+/** The live connection to the server, open while someone is signed in. */
+export type Link =
+  | { state: 'off' }
+  | { state: 'connecting' }
+  | { state: 'connected'; version: string; runState: string }
+  | { state: 'waiting'; reason: string; retrySeconds: number };
+
+/** The token stays in the core: it is not here on purpose. */
+export interface AccountState {
+  /** Null when nobody is signed in. */
+  email: string | null;
+  displayName: string | null;
+  /** Whether the sign-in is kept for the next start. */
+  remembered: boolean;
+  link: Link;
+  notice: string | null;
+}
+
+interface Events {
+  'control-changed': ControlState;
+  'account-changed': AccountState;
+}
+
+/** Calls back on every event; returns the unsubscribe. */
+function on<E extends keyof Events>(event: E, listener: (payload: Events[E]) => void): () => void {
+  const listening = listen<Events[E]>(event, ({ payload }) => {
+    listener(payload);
+  });
+  return () => {
+    void listening.then((stop) => {
+      stop();
+    });
+  };
+}
+
 /** Checked in src-tauri/src/actions.rs. */
 export type Action =
   | {
@@ -64,17 +99,11 @@ export const desktop = {
   getControl: () => invoke<ControlState>('get_control'),
   setControlAllowed: (allowed: boolean) => invoke<null>('set_control_allowed', { allowed }),
   runAction: (action: Action) => invoke<null>('run_action', { action }),
-  /** Calls back on every change; returns the unsubscribe. */
-  onControl: (listener: (state: ControlState) => void): (() => void) => {
-    const listening = listen<ControlState>('control-changed', (event) => {
-      listener(event.payload);
-    });
-    return () => {
-      void listening.then((stop) => {
-        stop();
-      });
-    };
-  },
+  onControl: (listener: (state: ControlState) => void) => on('control-changed', listener),
+  getAccount: () => invoke<AccountState>('get_account'),
+  signIn: (email: string, password: string) => invoke<null>('sign_in', { email, password }),
+  signOut: () => invoke<null>('sign_out'),
+  onAccount: (listener: (state: AccountState) => void) => on('account-changed', listener),
 };
 
 /** Rust sends its errors as plain text, fit to show. */
