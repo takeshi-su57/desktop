@@ -42,24 +42,9 @@ pub struct SignedIn {
 
 /// Email and password for a token. Errors are fit to show.
 pub fn sign_in(server_url: &str, email: &str, password: &str) -> Result<SignedIn, String> {
-    let request = json!({
-        "query": SIGN_IN,
-        "variables": { "email": email, "password": password },
-    });
-    let mut response = ureq::post(format!("{server_url}/graphql"))
-        .config()
-        .timeout_global(Some(TIMEOUT))
-        .http_status_as_error(false)
-        // The password goes to the server the person chose and nowhere else.
-        .max_redirects(0)
-        .build()
-        .content_type("application/json")
-        .send(request.to_string())
-        .map_err(|err| format!("The server could not be reached: {err}"))?;
-    let status = response.status().as_u16();
-    let unclear = || format!("The server did not answer the sign-in (HTTP {status}).");
-    let body = response.body_mut().read_to_string().map_err(|_| unclear())?;
-    let body: Value = serde_json::from_str(&body).map_err(|_| unclear())?;
+    let variables = json!({ "email": email, "password": password });
+    let body = post(server_url, None, SIGN_IN, &variables).map_err(|err| err.to_string())?;
+    let unclear = || Failure::Unclear(200).to_string();
 
     if let Some(message) = first_error(&body) {
         return Err(if message == UNAUTHORIZED { refusal("") } else { message.to_owned() });
@@ -72,6 +57,140 @@ pub fn sign_in(server_url: &str, email: &str, password: &str) -> Result<SignedIn
         }
         _ => Err(refusal(&answer.status)),
     }
+}
+
+/// A request that got no usable answer.
+#[derive(Debug)]
+pub enum Failure {
+    /// Worth another try: nothing is known about what the server did.
+    Unreachable(String),
+    Unclear(u16),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreachable(reason) => write!(f, "The server could not be reached: {reason}"),
+            Self::Unclear(status) => write!(f, "The server gave no clear answer (HTTP {status})."),
+        }
+    }
+}
+
+/// One GraphQL request: the whole answer, errors included.
+fn post(
+    server_url: &str,
+    access_token: Option<&str>,
+    query: &str,
+    variables: &Value,
+) -> Result<Value, Failure> {
+    let mut request = ureq::post(format!("{server_url}/graphql"))
+        .config()
+        // Long enough to send a capture over a slow line.
+        .timeout_global(Some(TIMEOUT * 3))
+        .timeout_connect(Some(TIMEOUT))
+        .http_status_as_error(false)
+        // Passwords, tokens and captures go to the server the person chose and nowhere else.
+        .max_redirects(0)
+        .build()
+        .content_type("application/json");
+    if let Some(token) = access_token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let mut response = request
+        .send(json!({ "query": query, "variables": variables }).to_string())
+        .map_err(|err| Failure::Unreachable(err.to_string()))?;
+    let status = response.status().as_u16();
+    let unclear = |_| Failure::Unclear(status);
+    let body = response.body_mut().read_to_string().map_err(unclear)?;
+    serde_json::from_str(&body).map_err(|_| Failure::Unclear(status))
+}
+
+/// The person's conversation with the desktop agent, as the server keeps it.
+#[derive(Debug, Deserialize)]
+pub struct Conversation {
+    pub id: String,
+    /// `problem` when it cannot answer.
+    pub status: String,
+    pub problem: Option<String>,
+    /// Oldest first.
+    pub messages: Vec<Turn>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Turn {
+    pub id: String,
+    pub reply: Option<String>,
+}
+
+const ASK_AGENT: &str = "mutation DesktopAgentStep($input: AskRoleChatInput!) {
+  askRoleChat(input: $input) { id status problem messages { id reply } }
+}";
+const READ_AGENT: &str = "query DesktopAgent {
+  roleChat(kind: \"desktop\") { id status problem messages { id reply } }
+}";
+const RESET_AGENT: &str = "mutation DesktopAgentReset { resetRoleChat(kind: \"desktop\") }";
+
+/// Why the agent's server part did not do what was asked.
+#[derive(Debug)]
+pub enum AgentError {
+    Failed(Failure),
+    /// In the server's words, fit to show.
+    Refused(String),
+}
+
+impl std::fmt::Display for AgentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Failed(failure) => failure.fmt(f),
+            Self::Refused(reason) => f.write_str(reason),
+        }
+    }
+}
+
+fn agent_call<T: serde::de::DeserializeOwned>(
+    server_url: &str,
+    access_token: &str,
+    (query, field): (&str, &str),
+    variables: &Value,
+) -> Result<T, AgentError> {
+    let mut body =
+        post(server_url, Some(access_token), query, variables).map_err(AgentError::Failed)?;
+    if let Some(message) = first_error(&body) {
+        return Err(AgentError::Refused(match message {
+            UNAUTHORIZED => "Your sign-in is not accepted any more: sign in again.".to_owned(),
+            // What a server from before the desktop agent says.
+            old if old.starts_with("kind is ") => {
+                "This LuckyPlans server does not have the desktop agent yet.".to_owned()
+            }
+            other => other.to_owned(),
+        }));
+    }
+    serde_json::from_value(body["data"][field].take())
+        .map_err(|_| AgentError::Failed(Failure::Unclear(200)))
+}
+
+/// Sends one step with its capture (a `data:` URL). Its message is the last one.
+pub fn ask_agent(
+    server_url: &str,
+    access_token: &str,
+    text: &str,
+    capture: &str,
+) -> Result<Conversation, AgentError> {
+    let input = json!({ "kind": "desktop", "text": text, "screenshots": [capture] });
+    agent_call(server_url, access_token, (ASK_AGENT, "askRoleChat"), &json!({ "input": input }))
+}
+
+/// None when there is no open conversation.
+pub fn read_agent(
+    server_url: &str,
+    access_token: &str,
+) -> Result<Option<Conversation>, AgentError> {
+    agent_call(server_url, access_token, (READ_AGENT, "roleChat"), &json!({}))
+}
+
+/// Puts the conversation away: the next step starts another.
+pub fn reset_agent(server_url: &str, access_token: &str) -> Result<bool, AgentError> {
+    agent_call(server_url, access_token, (RESET_AGENT, "resetRoleChat"), &json!({}))
 }
 
 const UNAUTHORIZED: &str = "Unauthorized";

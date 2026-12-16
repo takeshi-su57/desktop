@@ -23,9 +23,11 @@ export function ControlCard({ control }: { control: ControlState | null }) {
     <Card title="Computer control">
       <div className="flex items-center justify-between gap-4">
         <p className="text-neutral-600 dark:text-neutral-300">
-          {control.allowed
-            ? `On: the mouse and keyboard can be used. Press ${control.stopShortcut} anywhere to stop.`
-            : 'Off: the screen can be captured, but nothing is clicked or typed.'}
+          {control.agent
+            ? `On for the agent. Press ${control.stopShortcut} anywhere to stop.`
+            : control.allowed
+              ? `On: the mouse and keyboard can be used. Press ${control.stopShortcut} anywhere to stop.`
+              : 'Off: the screen can be captured, but nothing is clicked or typed.'}
         </p>
         {control.allowed ? (
           <Button tone="danger" onClick={() => void setAllowed(false)}>

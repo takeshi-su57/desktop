@@ -1,12 +1,6 @@
-import { useEffect, useState, type MouseEvent } from 'react';
-import {
-  desktop,
-  messageOf,
-  type Action,
-  type Capture,
-  type ControlState,
-  type DisplayInfo,
-} from '../api';
+import { useState, type MouseEvent } from 'react';
+import { desktop, messageOf, type Action, type Capture, type ControlState } from '../api';
+import { DisplaySelect, useDisplays } from './displays';
 import { Button, Card, ErrorText, inputClass } from './ui';
 
 const POINT_ACTIONS = [
@@ -16,22 +10,15 @@ const POINT_ACTIONS = [
   ['move', 'Move only'],
 ] as const;
 
-/** Look at a display, and act on it by hand: the same calls an agent will make later. */
+/** Look at a display, and act on it by hand: the same capture and checks as for the agent. */
 export function ScreenCard({ control }: { control: ControlState | null }) {
-  const [displays, setDisplays] = useState<DisplayInfo[]>([]);
-  const [displayId, setDisplayId] = useState<number | null>(null);
+  const screen = useDisplays();
+  const { displayId } = screen;
   const [capture, setCapture] = useState<Capture | null>(null);
   const [pointAction, setPointAction] = useState<(typeof POINT_ACTIONS)[number][0]>('click');
   const [text, setText] = useState('');
   const [keys, setKeys] = useState('');
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    void desktop.listDisplays().then((found) => {
-      setDisplays(found);
-      setDisplayId((found.find((d) => d.primary) ?? found[0])?.id ?? null);
-    });
-  }, []);
 
   const attempt = async (work: () => Promise<void>) => {
     setError(null);
@@ -65,26 +52,12 @@ export function ScreenCard({ control }: { control: ControlState | null }) {
     });
   };
 
-  const canAct = capture !== null && control?.allowed === true;
+  const canAct = capture !== null && control?.allowed === true && !control.agent;
 
   return (
     <Card title="Screen">
       <div className="flex flex-wrap items-center gap-2">
-        <select
-          aria-label="Display"
-          className={inputClass}
-          value={displayId ?? ''}
-          onChange={(event) => {
-            setDisplayId(Number(event.target.value));
-          }}
-        >
-          {displays.map((display) => (
-            <option key={display.id} value={display.id}>
-              {display.label}
-              {display.primary ? ' (main)' : ''}
-            </option>
-          ))}
-        </select>
+        <DisplaySelect label="Display" {...screen} />
         <Button tone="primary" disabled={displayId === null} onClick={() => void look()}>
           Capture
         </Button>
@@ -116,7 +89,9 @@ export function ScreenCard({ control }: { control: ControlState | null }) {
           }`}
         />
       ) : (
-        <p className="text-neutral-500">Nothing captured yet. A capture stays on this computer.</p>
+        <p className="text-neutral-500">
+          Nothing captured yet. A capture made here stays on this computer.
+        </p>
       )}
 
       <div className="flex flex-wrap gap-2">

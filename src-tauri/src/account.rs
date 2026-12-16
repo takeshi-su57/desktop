@@ -90,6 +90,7 @@ pub struct AccountState {
 #[derive(Default)]
 struct Memory {
     state: AccountState,
+    session: Option<Session>,
     /// Goes up with every sign-in and sign-out. Work started under an older
     /// number (a slow sign-in, a link) must not change anything any more.
     turn: u64,
@@ -115,6 +116,11 @@ impl Account {
 
     pub fn state(&self) -> AccountState {
         lock(&self.memory).state.clone()
+    }
+
+    /// Who to ask the server as. For the core only: it holds the token.
+    pub fn session(&self) -> Option<Session> {
+        lock(&self.memory).session.clone()
     }
 
     /// Picks up the sign-in of the last time, if it is for this server. The
@@ -184,6 +190,7 @@ impl Account {
                 return false;
             }
             memory.turn += 1;
+            memory.session = Some(session.clone());
             memory.state = AccountState {
                 email: Some(session.email.clone()),
                 display_name: session.display_name.clone(),
@@ -207,6 +214,7 @@ impl Account {
                 return;
             }
             memory.turn += 1;
+            memory.session = None;
             memory.state =
                 AccountState { notice: notice.map(str::to_owned), ..AccountState::default() };
         }

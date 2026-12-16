@@ -20,7 +20,8 @@ const LABEL: LogicalSize<f64> = LogicalSize::new(480.0, 34.0);
 pub trait Sign: Send + Sync {
     /// Returns once the sign is on every display, or says why it is not.
     /// Calling it again brings the sign to displays that came or changed.
-    fn show(&self) -> Result<(), String>;
+    /// The sign says whether the agent or the person in the window acts.
+    fn show(&self, agent: bool) -> Result<(), String>;
     fn hide(&self);
 }
 
@@ -30,6 +31,7 @@ type Place = (PhysicalPosition<i32>, PhysicalSize<u32>);
 struct Shown {
     windows: Vec<WebviewWindow>,
     places: Vec<Place>,
+    agent: bool,
     /// Makes every window name new: an old one is free only a moment later.
     count: u64,
 }
@@ -49,7 +51,7 @@ impl ScreenSign {
         Self { app, shown: Mutex::default(), loaded: Arc::default() }
     }
 
-    fn try_show(&self, shown: &mut Shown) -> tauri::Result<bool> {
+    fn try_show(&self, shown: &mut Shown, agent: bool) -> tauri::Result<bool> {
         let frame = can_see_through(&self.app)?;
         let mut places = Vec::new();
         for monitor in self.app.available_monitors()? {
@@ -63,14 +65,14 @@ impl ScreenSign {
             });
         }
         let standing = shown.windows.iter().all(|window| window.is_visible().unwrap_or(false));
-        if standing && !places.is_empty() && places == shown.places {
+        if standing && !places.is_empty() && places == shown.places && agent == shown.agent {
             return Ok(true);
         }
 
         take_down(shown);
         for (position, size) in &places {
             shown.count += 1;
-            let window = self.build(format!("sign-{}", shown.count), frame)?;
+            let window = self.build(format!("sign-{}", shown.count), frame, agent)?;
             shown.windows.push(window.clone());
             // In pixels, and the place first: each display has its own scaling.
             window.set_position(*position)?;
@@ -79,6 +81,7 @@ impl ScreenSign {
             window.set_ignore_cursor_events(true)?;
         }
         shown.places = places;
+        shown.agent = agent;
 
         let (loaded, changed) = &*self.loaded;
         let waiting = |loaded: &mut HashSet<String>| {
@@ -92,36 +95,36 @@ impl ScreenSign {
         Ok(complete)
     }
 
-    fn build(&self, label: String, frame: bool) -> tauri::Result<WebviewWindow> {
+    fn build(&self, label: String, frame: bool, agent: bool) -> tauri::Result<WebviewWindow> {
         let loaded = Arc::clone(&self.loaded);
-        let window =
-            WebviewWindowBuilder::new(&self.app, label, WebviewUrl::App("sign.html".into()))
-                .title("LuckyPlans control sign")
-                .visible(false)
-                .decorations(false)
-                .shadow(false)
-                .transparent(frame)
-                .always_on_top(true)
-                .visible_on_all_workspaces(true)
-                .skip_taskbar(true)
-                .focused(false)
-                .focusable(false)
-                .content_protected(!in_captures())
-                .on_navigation(crate::is_our_page)
-                .on_page_load(move |window, page| {
-                    if page.event() == PageLoadEvent::Finished {
-                        lock(&loaded.0).insert(window.label().to_owned());
-                        loaded.1.notify_all();
-                    }
-                });
+        let page = if agent { "sign.html#agent" } else { "sign.html" };
+        let window = WebviewWindowBuilder::new(&self.app, label, WebviewUrl::App(page.into()))
+            .title("LuckyPlans control sign")
+            .visible(false)
+            .decorations(false)
+            .shadow(false)
+            .transparent(frame)
+            .always_on_top(true)
+            .visible_on_all_workspaces(true)
+            .skip_taskbar(true)
+            .focused(false)
+            .focusable(false)
+            .content_protected(!in_captures())
+            .on_navigation(crate::is_our_page)
+            .on_page_load(move |window, page| {
+                if page.event() == PageLoadEvent::Finished {
+                    lock(&loaded.0).insert(window.label().to_owned());
+                    loaded.1.notify_all();
+                }
+            });
         crate::for_tests(window).build()
     }
 }
 
 impl Sign for ScreenSign {
-    fn show(&self) -> Result<(), String> {
+    fn show(&self, agent: bool) -> Result<(), String> {
         let mut shown = lock(&self.shown);
-        let result = match self.try_show(&mut shown) {
+        let result = match self.try_show(&mut shown, agent) {
             Ok(true) => return Ok(()),
             Ok(false) => Err("it did not appear".to_owned()),
             Err(err) => Err(err.to_string()),
@@ -171,6 +174,6 @@ mod tests {
     #[test]
     fn names_the_real_stop_keys() {
         let page = include_str!("../../sign.html");
-        assert!(page.contains(crate::STOP_SHORTCUT));
+        assert_eq!(page.matches(crate::STOP_SHORTCUT).count(), 2);
     }
 }

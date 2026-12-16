@@ -1,14 +1,16 @@
 //! Eyes: displays and screenshots, with where each one sits on the desktop.
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use image::{DynamicImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
+use image::{DynamicImage, RgbImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
 use serde::Serialize;
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 use xcap::Monitor;
 
 /// Longest side of a capture. Larger images cost more and help a model little.
 const MAX_SIDE: u32 = 1568;
 const JPEG_QUALITY: u8 = 80;
+/// Half the side of the square around a point that must still look the same.
+const NEAR: u32 = 24;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct DisplayInfo {
@@ -17,7 +19,7 @@ pub struct DisplayInfo {
     pub primary: bool,
 }
 
-/// What the window (later: an agent) gets to see.
+/// What the window or the agent gets to see.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Capture {
@@ -39,6 +41,7 @@ pub struct Frame {
     pub height: u32,
     /// The display in physical desktop pixels.
     pub screen: Area,
+    pub picture: Arc<RgbImage>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +66,31 @@ impl Frame {
             self.screen.x + scale(x, self.width, self.screen.width)?,
             self.screen.y + scale(y, self.height, self.screen.height)?,
         ))
+    }
+
+    /// Whether `now` shows something else: around a point, or anywhere when
+    /// there is none (another window in front, say). Small changes (a clock, a
+    /// blinking cursor) do not count.
+    pub fn changed(&self, now: &Self, point: Option<(u32, u32)>) -> bool {
+        if (self.width, self.height, self.screen) != (now.width, now.height, now.screen) {
+            return true;
+        }
+        let (xs, ys) = match point {
+            Some((x, y)) => (
+                x.saturating_sub(NEAR)..(x + NEAR).min(self.width),
+                y.saturating_sub(NEAR)..(y + NEAR).min(self.height),
+            ),
+            None => (0..self.width, 0..self.height),
+        };
+        let (mut seen, mut different) = (0_u64, 0_u64);
+        for y in ys {
+            for x in xs.clone() {
+                let (a, b) = (self.picture.get_pixel(x, y), now.picture.get_pixel(x, y));
+                seen += 1;
+                different += u64::from(a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 40));
+            }
+        }
+        different * 4 > seen
     }
 }
 
@@ -120,7 +148,7 @@ pub fn capture(display_id: u32) -> Result<(Capture, Frame), String> {
             height,
             image: format!("data:image/jpeg;base64,{}", BASE64_STANDARD.encode(jpeg)),
         },
-        Frame { capture_id: id, taken_at, width, height, screen },
+        Frame { capture_id: id, taken_at, width, height, screen, picture: Arc::new(picture) },
     ))
 }
 
@@ -149,11 +177,34 @@ mod tests {
             height: 882,
             // A 4K display left of the main one.
             screen: Area { x: -3840, y: 100, width: 3840, height: 2160 },
+            picture: Arc::default(),
         };
         assert_eq!(frame.to_screen(0, 0), Some((-3839, 101)));
         assert_eq!(frame.to_screen(784, 441), Some((-1919, 1181)));
         assert_eq!(frame.to_screen(1567, 881), Some((-2, 2258)));
         assert_eq!(frame.to_screen(1568, 0), None);
         assert_eq!(frame.to_screen(0, 882), None);
+    }
+
+    #[test]
+    fn notices_what_changed_where_it_matters() {
+        let shot = |paint: &dyn Fn(u32, u32) -> bool| Frame {
+            capture_id: "a".into(),
+            taken_at: Instant::now(),
+            width: 400,
+            height: 300,
+            screen: Area { x: 0, y: 0, width: 400, height: 300 },
+            picture: Arc::new(RgbImage::from_fn(400, 300, |x, y| {
+                image::Rgb([if paint(x, y) { 255 } else { 0 }; 3])
+            })),
+        };
+        let empty = shot(&|_, _| false);
+        let popup = shot(&|x, y| x > 300 && y > 200);
+        let dialog = shot(&|x, _| x > 100);
+        assert!(!empty.changed(&empty, None));
+        assert!(popup.changed(&empty, Some((390, 290))));
+        assert!(!popup.changed(&empty, Some((50, 50))));
+        assert!(!popup.changed(&empty, None));
+        assert!(dialog.changed(&empty, None));
     }
 }

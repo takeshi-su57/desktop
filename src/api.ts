@@ -28,6 +28,8 @@ export interface Capture {
 
 export interface ControlState {
   allowed: boolean;
+  /** Whether the agent has control, and not the person in the window. */
+  agent: boolean;
   stopShortcut: string;
   /** Why this computer cannot be controlled, or null. */
   unavailable: string | null;
@@ -53,9 +55,35 @@ export interface AccountState {
   notice: string | null;
 }
 
+/** What the agent was asked, did and answered. Kept until the app ends. */
+export interface AgentState {
+  running: boolean;
+  task: string | null;
+  /** Oldest first. */
+  steps: {
+    /** The person's words, and not the agent's. */
+    person: boolean;
+    said: string;
+    actions: { text: string; error: string | null }[];
+  }[];
+  /** How the last run ended. */
+  end: { outcome: 'done' | 'asked' | 'stopped' | 'failed'; text: string } | null;
+}
+
+/** Checked in src-tauri/src/agent.rs. */
+export interface AgentOrder {
+  text: string;
+  displayId: number;
+  /** The person agreed that captures go to the server. */
+  shareCaptures: boolean;
+  /** An answer or addition to the task before, and not a new task. */
+  followUp: boolean;
+}
+
 interface Events {
   'control-changed': ControlState;
   'account-changed': AccountState;
+  'agent-changed': AgentState;
 }
 
 /** Calls back on every event; returns the unsubscribe. */
@@ -104,6 +132,10 @@ export const desktop = {
   signIn: (email: string, password: string) => invoke<null>('sign_in', { email, password }),
   signOut: () => invoke<null>('sign_out'),
   onAccount: (listener: (state: AccountState) => void) => on('account-changed', listener),
+  getAgent: () => invoke<AgentState>('get_agent'),
+  /** Answers once the agent has control; the rest comes through onAgent. */
+  startAgent: (order: AgentOrder) => invoke<null>('start_agent', { order }),
+  onAgent: (listener: (state: AgentState) => void) => on('agent-changed', listener),
 };
 
 /** Rust sends its errors as plain text, fit to show. */
