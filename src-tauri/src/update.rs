@@ -364,10 +364,19 @@ impl Updater {
     }
 }
 
-/// The releases of this repository on GitHub, through Tauri's updater plugin,
-/// which checks the signature and refuses older versions.
+/// The releases of this repository on GitHub. Tauri's updater plugin checks
+/// the signature, refuses older versions and runs the installer; the requests
+/// themselves go through ureq, like every other request of the app.
+///
+/// The plugin's own requests use reqwest on tokio, whose sockets some old
+/// network filters loaded into every program (Winsock LSPs, such as a 2015
+/// VPN client's) crash on, taking the app down a few seconds after it starts.
+/// Plain blocking sockets work with them. So never call the plugin's `check`,
+/// `download` or `download_and_install`.
 pub struct Published<R: Runtime> {
     app: AppHandle<R>,
+    /// The manifest of the latest release.
+    endpoint: String,
     /// Installers are downloaded from here only.
     downloads: String,
 }
@@ -380,9 +389,14 @@ impl<R: Runtime> Published<R> {
             Some([endpoint]) => endpoint.as_str().unwrap_or_default().to_owned(),
             _ => return Err("The app needs exactly one place to look for updates.".to_owned()),
         };
+        // Only the Windows update test serves releases over plain http.
+        let insecure = config["dangerousInsecureTransportProtocol"] == true;
+        if !endpoint.starts_with("https://") && !insecure {
+            return Err(format!("Updates must come over https: {endpoint}"));
+        }
         let downloads =
             downloads_of(&endpoint).ok_or_else(|| format!("Not a releases address: {endpoint}"))?;
-        Ok(Self { app, downloads })
+        Ok(Self { app, endpoint, downloads })
     }
 }
 
@@ -391,6 +405,21 @@ impl<R: Runtime> Published<R> {
 pub fn downloads_of(endpoint: &str) -> Option<String> {
     let base = &endpoint[..endpoint.find("/releases/latest/download/")?];
     Some(format!("{base}/releases/download/"))
+}
+
+/// The largest installer the app downloads.
+const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
+
+/// A GET with ureq: plain blocking sockets (see `Published`). GitHub answers
+/// release downloads with redirects to its file storage, which are followed.
+fn fetch(url: &str, timeout: Duration, limit: u64) -> Result<Vec<u8>, String> {
+    let mut response = ureq::get(url)
+        .config()
+        .timeout_global(Some(timeout))
+        .build()
+        .call()
+        .map_err(|err| err.to_string())?;
+    response.body_mut().with_config().limit(limit).read_to_vec().map_err(|err| err.to_string())
 }
 
 fn describe(err: tauri_plugin_updater::Error) -> String {
@@ -412,11 +441,14 @@ impl<R: Runtime> Releases for Published<R> {
             .updater_builder()
             // Never a downgrade, whatever the configuration says.
             .version_comparator(|current, release| release.version > current)
-            .timeout(CHECK_TIMEOUT)
             .build()
             .map_err(describe)?;
-        let Some(mut update) = tauri::async_runtime::block_on(updater.check()).map_err(describe)?
-        else {
+        let manifest = fetch(&self.endpoint, CHECK_TIMEOUT, 1024 * 1024)?;
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest)
+            .map_err(|err| format!("the list of releases is unreadable ({err})"))?;
+        // Takes the entry for this system, compares the versions and, whatever
+        // the configuration says, requires the signature to name the version.
+        let Some(update) = updater.restore_update(manifest).map_err(describe)? else {
             return Ok(None);
         };
         if !update.download_url.as_str().starts_with(&self.downloads) {
@@ -425,7 +457,6 @@ impl<R: Runtime> Releases for Published<R> {
                 update.version, update.download_url
             ));
         }
-        update.timeout = Some(DOWNLOAD_TIMEOUT);
         Ok(Some(Box::new(Signed(update))))
     }
 }
@@ -438,7 +469,9 @@ impl Release for Signed {
     }
 
     fn download(&self) -> Result<Vec<u8>, String> {
-        tauri::async_runtime::block_on(self.0.download(|_, _| {}, || {})).map_err(describe)
+        let package = fetch(self.0.download_url.as_str(), DOWNLOAD_TIMEOUT, MAX_PACKAGE)?;
+        self.0.verify(&package).map_err(describe)?;
+        Ok(package)
     }
 
     fn install(&self, package: &[u8], restart: bool) -> Result<(), String> {
@@ -446,6 +479,7 @@ impl Release for Signed {
         if !cfg!(windows) {
             return Err("Install the new version from the releases page.".to_owned());
         }
+        // Checks the signature again, then starts the installer and ends the app.
         self.0.clone().restart_after_install(restart).install(package).map_err(describe)
     }
 }
@@ -880,8 +914,14 @@ mod tests {
                     .iter()
                     .find(|(route, ..)| route == path)
                     .map_or((404, Vec::new()), |(_, status, body)| (*status, body.clone()));
+                // A 302's body is where it points to.
+                let (location, body) = if status == 302 {
+                    (format!("Location: {}\r\n", String::from_utf8_lossy(&body)), Vec::new())
+                } else {
+                    (String::new(), body)
+                };
                 let head = format!(
-                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {status} X\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = stream.write_all(head.as_bytes());
@@ -929,6 +969,7 @@ mod tests {
                 "pubkey": TEST_KEY,
                 "endpoints": [format!("{base}{MANIFEST_PATH}")],
                 "requireSignedVersion": true,
+                "dangerousInsecureTransportProtocol": true,
             }),
         );
         let app = tauri::test::mock_builder()
@@ -979,6 +1020,38 @@ mod tests {
         let releases = published(release("9.9.9", elsewhere, SIGNED_999, (200, PACKAGE)));
         let error = releases.check().err().unwrap();
         assert!(error.contains("not offered from this app's releases"), "{error}");
+    }
+
+    #[test]
+    fn follows_redirects_as_github_answers_downloads() {
+        let releases = published(|base| {
+            // Each route moves to /storage, and its old place points there.
+            let routes = release("9.9.9", OURS, SIGNED_999, (200, PACKAGE))(base);
+            let mut moved = Vec::new();
+            for (path, status, body) in routes {
+                let stored = format!("/storage{path}");
+                moved.push((path, 302, format!("{base}{stored}").into_bytes()));
+                moved.push((stored, status, body));
+            }
+            moved
+        });
+        let found = releases.check().unwrap().unwrap();
+        assert_eq!(found.download().unwrap(), PACKAGE.as_bytes());
+    }
+
+    #[test]
+    fn refuses_to_look_for_updates_over_plain_http() {
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().plugins.0.insert(
+            "updater".to_owned(),
+            serde_json::json!({
+                "pubkey": TEST_KEY,
+                "endpoints": ["http://example.com/releases/latest/download/latest.json"],
+            }),
+        );
+        let app = tauri::test::mock_builder().build(context).unwrap();
+        let error = Published::new(app.handle().clone()).err().unwrap();
+        assert!(error.contains("https"), "{error}");
     }
 
     #[test]

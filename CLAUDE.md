@@ -17,6 +17,9 @@
 - Updates (`update.rs`): installs only through `Updater::install`, which takes
   `Controller::hold_for_update` and checks the agent; never call the plugin's install elsewhere,
   and never give the window an `updater:` permission. Release builds never get the `e2e` feature.
+- All requests go through ureq (plain blocking sockets). Never call the updater plugin's `check` or
+  `download`, nor add reqwest/tokio networking: old network filters loaded into every Windows program
+  (Winsock LSPs, e.g. old VPN clients) crash the app on those sockets a few seconds after it starts.
 - The version lives only in `src-tauri/Cargo.toml` (and `Cargo.lock`). Never change it by hand: the
   release workflow bumps it from the commit types (`feat!:`, `feat:`, others) of merged PRs.
 - `e2e/update-windows.mjs` (CI, Windows) installs and updates the app for the current user: never run
