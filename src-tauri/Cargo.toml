@@ -1,6 +1,6 @@
 [package]
 name = "luckyplans-desktop"
-version = "0.3.0"
+version = "0.3.1"
 description = "LuckyPlans on the desktop: computer use, the platform's eyes and hands outside the browser."
 authors = ["LuckyPlans"]
 edition = "2024"
