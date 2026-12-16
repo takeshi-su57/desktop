@@ -9,6 +9,7 @@ mod input;
 mod screen;
 mod server;
 mod sign;
+mod update;
 
 use account::{Account, AccountState, Keychain};
 use actions::Action;
@@ -22,11 +23,13 @@ use tauri::{
     AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use update::{Mode, Published, UpdateState, Updater};
 
 const STOP_SHORTCUT: &str = "Ctrl+Shift+F12";
 const CONTROL_CHANGED: &str = "control-changed";
 const ACCOUNT_CHANGED: &str = "account-changed";
 const AGENT_CHANGED: &str = "agent-changed";
+const UPDATE_CHANGED: &str = "update-changed";
 
 // Everything the window may ask, and nothing else. `(async)` keeps slow ones
 // (a capture, a long text) off the window's thread.
@@ -111,9 +114,11 @@ fn get_control(controller: State<'_, Arc<Controller>>) -> ControlState {
 #[tauri::command(async)]
 fn set_control_allowed(
     controller: State<'_, Arc<Controller>>,
+    updater: State<'_, Arc<Updater>>,
     allowed: bool,
 ) -> Result<(), String> {
     if allowed {
+        updater.note_use();
         controller.allow()
     } else {
         controller.stop();
@@ -135,8 +140,49 @@ fn get_agent(agent: State<'_, Arc<Agent>>) -> AgentState {
 }
 
 #[tauri::command(async)]
-fn start_agent(agent: State<'_, Arc<Agent>>, order: Order) -> Result<(), String> {
+fn start_agent(
+    agent: State<'_, Arc<Agent>>,
+    updater: State<'_, Arc<Updater>>,
+    order: Order,
+) -> Result<(), String> {
+    updater.note_use();
     agent.start(&order)
+}
+
+// Updates: the window may only ask. The updater plugin's own commands are not
+// in its capabilities, so it cannot download or install anything itself.
+
+#[tauri::command]
+fn get_update(updater: State<'_, Arc<Updater>>) -> UpdateState {
+    updater.state()
+}
+
+#[tauri::command(async)]
+fn check_update(updater: State<'_, Arc<Updater>>) -> UpdateState {
+    updater.check(false);
+    updater.state()
+}
+
+/// On Windows the app ends here, and the new version starts.
+#[tauri::command(async)]
+fn restart_to_update(updater: State<'_, Arc<Updater>>) -> Result<(), String> {
+    updater.install(true)
+}
+
+/// Someone types or clicks in the window: an update must not close it now.
+#[tauri::command]
+fn note_use(updater: State<'_, Arc<Updater>>) {
+    updater.note_use();
+}
+
+/// What this copy does about updates, by how it was installed.
+fn update_mode() -> Mode {
+    use tauri::utils::{config::BundleType, platform::bundle_type};
+    match bundle_type() {
+        Some(BundleType::Nsis) if cfg!(windows) => Mode::Install,
+        Some(_) => Mode::Tell,
+        None => Mode::Off,
+    }
 }
 
 /// The screen, without our own window while the agent works on it.
@@ -218,6 +264,24 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     ));
 
+    let handle = app.handle().clone();
+    let agent = Arc::clone(&app.state::<Arc<Agent>>());
+    let releases = Published::new(app.handle().clone())?;
+    let updater = Updater::new(
+        app.package_info().version.to_string(),
+        update_mode(),
+        Box::new(releases),
+        Arc::clone(&app.state::<Arc<Controller>>()),
+        Box::new(move || agent.running()),
+        Box::new(move |state| {
+            if let Err(err) = handle.emit(UPDATE_CHANGED, state) {
+                eprintln!("The window was not told about a change: {err}");
+            }
+        }),
+    );
+    app.manage(Arc::clone(&updater));
+    updater.start();
+
     // Made here, after the state its page asks for.
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
         .title("LuckyPlans")
@@ -265,6 +329,8 @@ pub fn run() {
             bring_window(app);
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        // Used from the core only (update.rs); the window has no permission for it.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
             version,
@@ -280,7 +346,11 @@ pub fn run() {
             set_control_allowed,
             run_action,
             get_agent,
-            start_agent
+            start_agent,
+            get_update,
+            check_update,
+            restart_to_update,
+            note_use
         ])
         .build(tauri::generate_context!())
         .expect("the app could not start")
@@ -291,6 +361,8 @@ pub fn run() {
                 && label == "main"
             {
                 app.state::<Arc<Controller>>().stop();
+                // A downloaded update installs now, without starting the app again.
+                app.state::<Arc<Updater>>().install_at_exit();
                 app.exit(0);
             }
         });

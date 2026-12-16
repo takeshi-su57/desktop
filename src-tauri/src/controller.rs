@@ -26,6 +26,7 @@ const MAX_ACTIVITY: usize = 50;
 
 const OFF: &str = "Computer control is off.";
 const AGENT_AT_WORK: &str = "The agent is using the computer: stop it first.";
+const UPDATING: &str = "The app is being updated: control stays off until it starts again.";
 const MINUTE: Duration = Duration::from_secs(60);
 
 /// Proof that the person gave control to the agent. It ends with the next stop:
@@ -46,6 +47,8 @@ struct Switch {
     stops: u64,
     /// Control, while it is on, belongs to the agent.
     agent: bool,
+    /// An update is being installed: control may not come on.
+    updating: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -160,7 +163,13 @@ impl Controller {
         if let Some(reason) = &self.unavailable {
             return Err(reason.clone());
         }
-        let stops = lock(&self.switch).stops;
+        let stops = {
+            let switch = lock(&self.switch);
+            if switch.updating {
+                return Err(UPDATING.to_owned());
+            }
+            switch.stops
+        };
         let _turn = lock(&self.sign_turn);
         let state = self.state();
         if state.agent {
@@ -174,10 +183,11 @@ impl Controller {
         })?;
         {
             let mut now = lock(&self.switch);
-            if now.stops != stops {
+            if now.stops != stops || now.updating {
+                let reason = if now.updating { UPDATING } else { "Control was stopped." };
                 drop(now);
                 self.sign.hide();
-                return Err("Control was stopped.".to_owned());
+                return Err(reason.to_owned());
             }
             now.agent = agent;
             self.allowed.store(true, Ordering::SeqCst);
@@ -185,6 +195,22 @@ impl Controller {
         let whom = if agent { "control given to the agent" } else { "control allowed" };
         self.record(whom.to_owned(), None);
         Ok(Grant(stops))
+    }
+
+    /// Keeps control off while an update installs. Refused while control is on;
+    /// once given, control cannot be switched on until the hold is dropped (on
+    /// Windows the app ends with the hold still held).
+    pub fn hold_for_update(&self) -> Result<UpdateHold<'_>, String> {
+        let mut switch = lock(&self.switch);
+        // Set and read under this lock in `switch_on` too, so the two cannot cross.
+        if self.allowed.load(Ordering::SeqCst) {
+            return Err("Control is on: the update waits until it is off.".to_owned());
+        }
+        if switch.updating {
+            return Err("An update is already being installed.".to_owned());
+        }
+        switch.updating = true;
+        Ok(UpdateHold(self))
     }
 
     /// The switch off, at once: a running action sees the change and ends. The
@@ -354,6 +380,15 @@ impl Controller {
             memory.activity.truncate(MAX_ACTIVITY);
         }
         (self.on_change)(&self.state());
+    }
+}
+
+/// See `Controller::hold_for_update`.
+pub struct UpdateHold<'a>(&'a Controller);
+
+impl Drop for UpdateHold<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.switch).updating = false;
     }
 }
 
@@ -595,6 +630,38 @@ mod tests {
         sign.fails.store(true, Ordering::SeqCst);
         controller.renew_sign();
         assert!(!controller.state().allowed);
+    }
+
+    #[test]
+    fn an_update_waits_for_control_to_be_off_and_keeps_it_off() {
+        let controller = controller(&Fake::default());
+        controller.allow().unwrap();
+        assert!(controller.hold_for_update().is_err());
+        controller.stop();
+        let hold = controller.hold_for_update().unwrap();
+        assert_eq!(controller.allow(), Err(UPDATING.into()));
+        assert_eq!(controller.allow_agent().unwrap_err(), UPDATING);
+        assert!(controller.hold_for_update().is_err());
+        drop(hold);
+        controller.allow().unwrap();
+    }
+
+    #[test]
+    fn an_update_that_begins_while_the_sign_goes_up_keeps_control_off() {
+        let (tell, told) = mpsc::channel();
+        let (go, wait) = mpsc::channel();
+        let sign =
+            Arc::new(FakeSign { slow: Some(Mutex::new((tell, wait))), ..FakeSign::default() });
+        let controller = with_sign(&Fake::default(), &sign);
+        std::thread::scope(|scope| {
+            let allowing = scope.spawn(|| controller.allow());
+            told.recv().unwrap();
+            let hold = controller.hold_for_update().unwrap();
+            go.send(()).unwrap();
+            assert_eq!(allowing.join().unwrap(), Err(UPDATING.into()));
+            drop(hold);
+        });
+        assert!(!controller.state().allowed && !sign.up.load(Ordering::SeqCst));
     }
 
     #[test]

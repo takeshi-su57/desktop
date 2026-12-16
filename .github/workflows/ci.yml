@@ -48,6 +48,15 @@ jobs:
       - run: npm run check
       - name: Installer
         run: npm run dist
+      - name: Not a test build
+        run: |
+          for binary in src-tauri/target/release/luckyplans-desktop src-tauri/target/release/luckyplans-desktop.exe; do
+            [ -f "$binary" ] || continue
+            if grep -q 'remote-debugging-port' "$binary"; then
+              echo "::error::$binary was built with the e2e feature."
+              exit 1
+            fi
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: luckyplans-${{ runner.os }}
@@ -77,6 +86,10 @@ jobs:
       - name: Use the real mouse and keyboard
         timeout-minutes: 8
         run: ${{ matrix.run }} npm run test:e2e
+      - name: Updates itself
+        if: runner.os == 'Windows'
+        timeout-minutes: 30
+        run: node e2e/update-windows.mjs
       - name: Keep what was on the screen
         if: failure()
         uses: actions/upload-artifact@v7

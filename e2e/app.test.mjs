@@ -41,6 +41,12 @@ test('sees the screen, and controls it only while allowed', { timeout: 300_000 }
       name,
     );
 
+  // The window may ask about updates, but never use the updater plugin itself.
+  const plugin = await call('plugin:updater|check');
+  assert.ok(plugin.error && plugin.value === undefined, JSON.stringify(plugin));
+  // A copy that was not installed does not look for updates.
+  assert.equal((await call('get_update')).value.mode, 'off');
+
   // The window itself works, and its calls are answered.
   await eventually(() => button('Capture'), true);
   await eventually(() => app.run('return Boolean(document.querySelector("main img"))'), true);

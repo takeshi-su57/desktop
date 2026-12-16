@@ -133,6 +133,11 @@ impl Agent {
         lock(&self.state).clone()
     }
 
+    /// Whether it works on a task, also while it is ending.
+    pub fn running(&self) -> bool {
+        lock(&self.state).running
+    }
+
     /// Takes control and goes to work on a thread of its own. Errors are fit to show.
     pub fn start(self: &Arc<Self>, order: &Order) -> Result<(), String> {
         let text = order.text.trim();
