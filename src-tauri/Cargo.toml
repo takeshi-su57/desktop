@@ -25,7 +25,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 keyring = "4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 # Updates: checks the signature and the version (see update.rs). Without its zip

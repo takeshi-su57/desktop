@@ -7,7 +7,7 @@ use crate::controller::Controller;
 use serde::Serialize;
 use std::{
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -93,6 +93,9 @@ pub struct UpdateState {
 
 type OnChange = Box<dyn Fn(&UpdateState) + Send + Sync>;
 type IsRunning = Box<dyn Fn() -> bool + Send + Sync>;
+/// Told `true` right before an update restarts the app from the tray (so the
+/// new version starts there too), and `false` if that install failed.
+type TrayRestart = Box<dyn Fn(bool) + Send + Sync>;
 /// A release and its checked installer.
 type Downloaded = (Arc<dyn Release>, Arc<Vec<u8>>);
 
@@ -114,6 +117,9 @@ pub struct Updater {
     inner: Mutex<Inner>,
     /// Someone did something in the app since it started.
     used: AtomicBool,
+    /// The window is closed and the app waits in the tray: nobody uses it.
+    in_tray: AtomicBool,
+    tray_restart: OnceLock<TrayRestart>,
     on_change: OnChange,
 }
 
@@ -149,6 +155,8 @@ impl Updater {
                 ready: None,
             }),
             used: AtomicBool::new(false),
+            in_tray: AtomicBool::new(false),
+            tray_restart: OnceLock::new(),
             on_change,
         })
     }
@@ -174,6 +182,42 @@ impl Updater {
     /// for a restart or for the app to close, and never closes it by itself.
     pub fn note_use(&self) {
         self.used.store(true, Ordering::SeqCst);
+    }
+
+    pub fn on_tray_restart(&self, tell: TrayRestart) {
+        let _ = self.tray_restart.set(tell);
+    }
+
+    /// The window was closed to the tray (`true`) or opened again. While the
+    /// app waits in the tray nobody uses it, so a downloaded update installs
+    /// then, and the new version starts in the tray.
+    pub fn to_tray(self: &Arc<Self>, in_tray: bool) {
+        self.in_tray.store(in_tray, Ordering::SeqCst);
+        if in_tray && lock(&self.inner).ready.is_some() {
+            let updater = Arc::clone(self);
+            thread::spawn(move || updater.install_from_tray());
+        }
+    }
+
+    fn install_from_tray(&self) {
+        // Closing the window stopped the agent: it gets a moment to end.
+        let since = Instant::now();
+        while (self.agent_running)() && since.elapsed() < AGENT_GRACE {
+            thread::sleep(Duration::from_millis(50));
+        }
+        if !self.in_tray.load(Ordering::SeqCst) {
+            return;
+        }
+        let tell = |restarting| {
+            if let Some(tell) = self.tray_restart.get() {
+                tell(restarting);
+            }
+        };
+        tell(true);
+        if let Err(err) = self.install(true) {
+            tell(false);
+            eprintln!("The update waits: {err}");
+        }
     }
 
     /// Checks now, at start and then every few hours, on a thread of its own.
@@ -263,8 +307,12 @@ impl Updater {
         }
 
         let downloaded = lock(&self.inner).ready.is_some();
-        if at_start
-            && downloaded
+        if !downloaded {
+            return;
+        }
+        if self.in_tray.load(Ordering::SeqCst) {
+            self.install_from_tray();
+        } else if at_start
             && !self.used.load(Ordering::SeqCst)
             && let Err(err) = self.install(true)
         {
@@ -602,6 +650,75 @@ mod tests {
         assert_eq!(s.log.downloads.load(Ordering::SeqCst), 1);
         s.updater.install_at_exit();
         assert_eq!(installs(&s), [false]);
+    }
+
+    /// What the tray was told before and after installing.
+    fn tray_marks(setup: &Setup) -> Arc<Mutex<Vec<bool>>> {
+        let marks = Arc::new(Mutex::new(Vec::new()));
+        let told = Arc::clone(&marks);
+        setup.updater.on_tray_restart(Box::new(move |restarting| lock(&told).push(restarting)));
+        marks
+    }
+
+    fn eventually(what: &str, check: impl Fn() -> bool) {
+        for _ in 0..200 {
+            if check() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        panic!("never: {what}");
+    }
+
+    #[test]
+    fn installs_once_the_window_is_closed_to_the_tray_and_starts_there() {
+        let s = setup(Mode::Install, Some("1.1.0"), |_| {});
+        let marks = tray_marks(&s);
+        s.updater.note_use();
+        s.updater.check(true);
+        assert!(installs(&s).is_empty());
+        s.updater.to_tray(true);
+        eventually("installed", || installs(&s) == [true]);
+        assert_eq!(*lock(&marks), [true]);
+        assert_eq!(*lock(&s.log.allowed_while_installing), [false]);
+    }
+
+    #[test]
+    fn a_check_while_in_the_tray_installs() {
+        let s = setup(Mode::Install, Some("1.1.0"), |_| {});
+        let marks = tray_marks(&s);
+        s.updater.note_use();
+        s.updater.to_tray(true);
+        assert!(installs(&s).is_empty());
+        s.updater.check(false);
+        assert_eq!(installs(&s), [true]);
+        assert_eq!(*lock(&marks), [true]);
+    }
+
+    #[test]
+    fn opening_the_window_again_in_time_keeps_the_update_waiting() {
+        let s = setup(Mode::Install, Some("1.1.0"), |_| {});
+        let marks = tray_marks(&s);
+        s.updater.note_use();
+        s.updater.check(false);
+        // The agent is still ending when the window goes to the tray.
+        s.agent.store(true, Ordering::SeqCst);
+        s.updater.to_tray(true);
+        s.updater.to_tray(false);
+        s.agent.store(false, Ordering::SeqCst);
+        thread::sleep(AGENT_GRACE + Duration::from_millis(500));
+        assert!(installs(&s).is_empty());
+        assert!(lock(&marks).is_empty());
+    }
+
+    #[test]
+    fn a_failed_install_from_the_tray_is_taken_back() {
+        let s = setup(Mode::Install, Some("1.1.0"), |fake| fake.install_fails = true);
+        let marks = tray_marks(&s);
+        s.updater.to_tray(true);
+        s.updater.check(false);
+        assert_eq!(*lock(&marks), [true, false]);
+        assert_eq!(s.updater.state().phase, ready("1.1.0"));
     }
 
     #[test]

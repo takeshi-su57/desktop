@@ -18,7 +18,10 @@ Today it can:
 - sign in with a LuckyPlans account and keep a live link to the server while
   signed in: it reconnects by itself, and shows the server's version,
 - update itself on Windows from this repository's signed releases, never while
-  control is on or the agent works (on Linux it says that a new version is out).
+  control is on or the agent works (on Linux it says that a new version is out),
+- live in the notification area (the system tray) like other background apps:
+  closing the window stops control and keeps the app there; its icon opens the
+  window again, stops control, or quits.
 
 The agent's model runs on the LuckyPlans server, for its admins. Captures leave
 the computer only while it works, and only after you agreed. You can also try
@@ -32,6 +35,25 @@ bundled and the installer is a few megabytes. Screen capture is
 [xcap](https://crates.io/crates/xcap), mouse and keyboard are
 [enigo](https://crates.io/crates/enigo). The window is React, TypeScript and
 Tailwind CSS.
+
+## The tray
+
+The app has an icon in the notification area, next to the clock (on Windows it
+may be under the **^** arrow at first: drag it onto the taskbar to keep it in
+sight). The icon's tooltip says when control is on or the agent works.
+
+- **Left click:** opens the window.
+- **Right click:** **Open LuckyPlans**, **Stop control** (while it is on), and
+  **Quit LuckyPlans**.
+- **Closing the window** (its X) stops control and the agent, and keeps the app
+  running in the tray: the server link stays open and updates still arrive.
+  Starting the app again also brings the window back.
+- **Quit** ends the app.
+
+On Linux the icon needs a desktop that shows tray icons (AppIndicator): Ubuntu's
+does; on plain GNOME add the AppIndicator extension. The `.deb` brings the
+library it needs. If the icon cannot be made, closing the window ends the app,
+as before.
 
 ## Getting started
 
@@ -74,6 +96,7 @@ src-tauri/            the core (Rust)
     controller.rs     the gate every action passes (see SECURITY.md)
     agent.rs          the agent: capture, ask, act, until the task is done
     sign.rs           the "control is on" sign; its page is sign.html
+    tray.rs           the icon in the notification area and its menu
     actions.rs        the actions, their checks and wording
     screen.rs         eyes: displays, captures, capture pixel -> screen pixel
     input.rs          hands: the only file that uses the input library
@@ -168,7 +191,8 @@ next to the version asks at once). On Windows it then:
    no control, no agent), installs it at once: the window closes, a small
    progress window shows, and the new version opens;
 3. otherwise shows **Version X is ready** with a **Restart** button, and
-   installs it when you press it or close the app.
+   installs it when you press it, when you close the window to the tray (the
+   new version starts in the tray again), or when you quit.
 
 It never installs while control is on or the agent works, and control cannot
 be turned on while it installs. A failed check or download changes nothing: it

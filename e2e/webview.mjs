@@ -50,6 +50,21 @@ async function openWindows(env) {
           [body, args],
         ),
       screenshot: () => page.screenshot(),
+      /** Whether the window is on the screen (and not hidden in the tray). */
+      visible: async () => {
+        const code = `
+          Add-Type -Name V -Namespace U -MemberDefinition '
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);'
+          [U.V]::IsWindowVisible([U.V]::FindWindow([NullString]::Value, 'LuckyPlans'))`;
+        return (
+          String(spawnSync('powershell', ['-NoProfile', '-Command', code]).stdout).trim() === 'True'
+        );
+      },
+      /** Starts the app a second time, as the person would; that copy hands over and ends. */
+      reopen: () => {
+        spawnSync(APP, [], { env: { ...process.env, ...env }, timeout: 30_000 });
+      },
       /** Asks the window to close, as its X button does, and says whether the app ended. */
       close: async () => {
         const code = `
@@ -114,6 +129,12 @@ async function openLinux(env) {
       spawnSync('/usr/bin/python3', [closer, 'LuckyPlans'], { stdio: 'inherit' });
       await new Promise((done) => setTimeout(done, 3000));
       return spawnSync('pgrep', ['-f', `^${APP}`]).status === 1;
+    },
+    /** Whether the window is on the screen (and not hidden in the tray). */
+    visible: async () => {
+      const closer = resolve('e2e/close-window.py');
+      const found = spawnSync('/usr/bin/python3', [closer, 'LuckyPlans', '--visible']);
+      return String(found.stdout).trim() === 'true';
     },
     screenshot: async () => Buffer.from(await ask('GET', `${session}/screenshot`), 'base64'),
     stop: async () => {
