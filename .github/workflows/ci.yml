@@ -77,3 +77,10 @@ jobs:
       - name: Use the real mouse and keyboard
         timeout-minutes: 8
         run: ${{ matrix.run }} npm run test:e2e
+      - name: Keep what was on the screen
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: screen-${{ runner.os }}
+          path: src-tauri/target/e2e-screen.jpg
+          if-no-files-found: ignore

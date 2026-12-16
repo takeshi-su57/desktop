@@ -1,11 +1,14 @@
 //! LuckyPlans on the desktop: the window, the stop keys and the calls between them.
 
+mod account;
 mod actions;
+mod api;
 mod controller;
 mod input;
 mod screen;
 mod server;
 
+use account::{Account, AccountState, Keychain};
 use actions::Action;
 use controller::{ControlState, Controller};
 use screen::{Capture, DisplayInfo};
@@ -16,6 +19,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 const STOP_SHORTCUT: &str = "Ctrl+Shift+F12";
 const CONTROL_CHANGED: &str = "control-changed";
+const ACCOUNT_CHANGED: &str = "account-changed";
 
 // Everything the window may ask, and nothing else. `(async)` keeps slow ones
 // (a capture, a long text) off the window's thread.
@@ -31,8 +35,38 @@ fn get_server_url(settings: State<'_, Settings>) -> String {
 }
 
 #[tauri::command(async)]
-fn set_server_url(settings: State<'_, Settings>, url: &str) -> Result<String, String> {
-    settings.set_server_url(url)
+fn set_server_url(
+    settings: State<'_, Settings>,
+    account: State<'_, Arc<Account>>,
+    url: &str,
+) -> Result<String, String> {
+    let before = settings.server_url();
+    let after = settings.set_server_url(url)?;
+    // A sign-in belongs to one server.
+    if after != before {
+        account.sign_out();
+    }
+    Ok(after)
+}
+
+#[tauri::command]
+fn get_account(account: State<'_, Arc<Account>>) -> AccountState {
+    account.state()
+}
+
+#[tauri::command(async)]
+fn sign_in(
+    settings: State<'_, Settings>,
+    account: State<'_, Arc<Account>>,
+    email: &str,
+    password: &str,
+) -> Result<(), String> {
+    account.sign_in(&settings.server_url(), email, password)
+}
+
+#[tauri::command(async)]
+fn sign_out(account: State<'_, Arc<Account>>) {
+    account.sign_out();
 }
 
 #[tauri::command(async)]
@@ -98,6 +132,19 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     )));
 
+    let handle = app.handle().clone();
+    let account = Account::new(
+        Box::new(Keychain),
+        Box::new(move |state| {
+            if let Err(err) = handle.emit(ACCOUNT_CHANGED, state) {
+                eprintln!("The window was not told about a change: {err}");
+            }
+        }),
+    );
+    app.manage(Arc::clone(&account));
+    let server_url = app.state::<Settings>().server_url();
+    std::thread::spawn(move || account.resume(&server_url));
+
     // Made here, after the state its page asks for.
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
         .title("LuckyPlans")
@@ -135,6 +182,9 @@ pub fn run() {
             get_server_url,
             set_server_url,
             ping_server,
+            get_account,
+            sign_in,
+            sign_out,
             list_displays,
             capture,
             get_control,
