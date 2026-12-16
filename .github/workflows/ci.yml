@@ -83,6 +83,9 @@ jobs:
         if: runner.os == 'Linux'
         run: npx playwright-core install --with-deps chromium
       - run: npm run build:e2e
+      - name: The test build is told apart from a release
+        if: runner.os == 'Windows'
+        run: grep -q 'remote-debugging-port' src-tauri/target/debug/luckyplans-desktop.exe
       - name: Use the real mouse and keyboard
         timeout-minutes: 8
         run: ${{ matrix.run }} npm run test:e2e

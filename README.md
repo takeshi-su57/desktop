@@ -16,7 +16,9 @@ Today it can:
 - work on a task: the **agent** looks at the screen, decides the next clicks and keys,
   and goes on until it is done or needs you,
 - sign in with a LuckyPlans account and keep a live link to the server while
-  signed in: it reconnects by itself, and shows the server's version.
+  signed in: it reconnects by itself, and shows the server's version,
+- update itself on Windows from this repository's signed releases, never while
+  control is on or the agent works (on Linux it says that a new version is out).
 
 The agent's model runs on the LuckyPlans server, for its admins. Captures leave
 the computer only while it works, and only after you agreed. You can also try
@@ -78,10 +80,13 @@ src-tauri/            the core (Rust)
     server.rs         server address and reachability
     account.rs        who is signed in, the saved session, keeping the link open
     api.rs            sign-in, the agent's questions and the link (GraphQL)
+    update.rs         looking for, downloading and installing a new version
   capabilities/       what Tauri itself lets the window do
   tauri.conf.json     app, security and installer settings
 src/                  the window (React); api.ts has every call to the core
-e2e/                  tests on a real screen, and of signing in
+e2e/                  tests on a real screen, of signing in, and of updating
+scripts/              the version, the update manifest, the Linux container
+.github/workflows/    ci.yml (every push), release.yml (every merge to main)
 ```
 
 ## How an action works
@@ -132,8 +137,76 @@ Changing the server address signs out: a token is for one server.
 `LUCKYPLANS_SERVER_URL` set while building changes the default server address.
 It can also be changed in the app.
 
-## Installers
+## Installing
 
-CI builds and tests the Windows installer and a Linux `.deb` on every push;
-they are on the run's page under Artifacts. They are not code-signed yet, so
-Windows SmartScreen warns at the first start.
+Download the newest release from
+[Releases](https://github.com/takeshi-su57/desktop/releases/latest):
+
+- **Windows 10/11:** `LuckyPlans_<version>_x64-setup.exe`. It installs for you
+  alone (no administrator) into `%LOCALAPPDATA%\LuckyPlans`. The installer is not
+  code-signed yet, so the first time Windows SmartScreen says "Windows protected
+  your PC": choose **More info**, then **Run anyway**. Later versions arrive by
+  themselves (below); the app downloads them itself, so Windows should not warn
+  again.
+- **Linux (X11):** `LuckyPlans_<version>_amd64.deb`, installed with
+  `sudo apt install ./LuckyPlans_<version>_amd64.deb`. The app tells you when a
+  newer version is out; install it the same way.
+
+CI also builds both on every push (the run's page, under Artifacts, for 14
+days); those copies are not signed for updates.
+
+## Updates
+
+An installed copy asks
+`https://github.com/takeshi-su57/desktop/releases/latest/download/latest.json`
+at every start and every 4 hours whether a newer version is out (**Check now**
+next to the version asks at once). On Windows it then:
+
+1. downloads the installer in the background, and installs nothing whose
+   signature is not made with this app's key, or whose version is not newer;
+2. if nobody has used the app since it started (no click or key in the window,
+   no control, no agent), installs it at once: the window closes, a small
+   progress window shows, and the new version opens;
+3. otherwise shows **Version X is ready** with a **Restart** button, and
+   installs it when you press it or close the app.
+
+It never installs while control is on or the agent works, and control cannot
+be turned on while it installs. A failed check or download changes nothing: it
+shows quietly next to the version, and the next check tries again. The sign-in
+(in the system's credential store) and the server address (in
+`%APPDATA%\xyz.luckyplans.desktop`) are kept.
+
+On Linux the `.deb` could only be installed with root rights, so the app shows
+the new version and where to get it, and installs nothing. Copies that were not
+installed (`npm run dev`, the test build) do not look for updates.
+
+## Releasing
+
+Merging a PR to `main` releases (`.github/workflows/release.yml`), as the Chrome
+extension does:
+
+1. The version comes from the commit messages since the last release:
+   `feat!:` or `BREAKING CHANGE` → major, `feat:` → minor, anything else → patch.
+   Changes to docs alone (`*.md`, `docs/`) release nothing.
+2. Windows and Linux are built, checked, tested and signed first. Only then is
+   the version committed to `main` (`chore(release): vX.Y.Z`), tagged and
+   published as a GitHub release with both installers, their `.sig` files and
+   `latest.json`. A failed run leaves everything as it was.
+3. One release runs at a time. A merge during a release is released by the next
+   run.
+
+The version has one source: `version` in `src-tauri/Cargo.toml` (with its copy
+in `Cargo.lock`), changed only by the release (`node scripts/version.mjs`). The
+app shows it, and `package.json` has none.
+
+**By hand:** Actions → Release → Run workflow, with `auto`, `patch`, `minor` or
+`major`. The very first release is started this way; it keeps the version in
+`Cargo.toml`.
+
+**Signing key.** The repository secrets `TAURI_SIGNING_PRIVATE_KEY` and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` hold the updater's private key; its public
+half is in `src-tauri/tauri.conf.json`. Without them a release stops before it
+publishes anything. Keep a copy of both somewhere safe: installed copies accept
+updates signed with this key only, so without it they can never be updated
+again, and would have to be installed by hand once more after a key change. See
+SECURITY.md for what the key allows.

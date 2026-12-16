@@ -14,5 +14,12 @@
 - Test input changes by what arrives in the target program: input libraries drop or change characters
   without an error (see `BORROWED_KEY_PAUSE`), and enigo's absolute move on Windows knows only the
   main display (see `set_pointer`). These are timing bugs, so repeat the test.
+- Updates (`update.rs`): installs only through `Updater::install`, which takes
+  `Controller::hold_for_update` and checks the agent; never call the plugin's install elsewhere,
+  and never give the window an `updater:` permission. Release builds never get the `e2e` feature.
+- The version lives only in `src-tauri/Cargo.toml` (and `Cargo.lock`). Never change it by hand: the
+  release workflow bumps it from the commit types (`feat!:`, `feat:`, others) of merged PRs.
+- `e2e/update-windows.mjs` (CI, Windows) installs and updates the app for the current user: never run
+  it on someone's computer either.
 - TypeScript is pinned to 6.0.x because typescript-eslint does not support 7 yet.
 - Run `npm run check`, `npm run build:e2e` and `npm run test:e2e` before opening a PR.
