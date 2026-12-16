@@ -21,5 +21,7 @@
   release workflow bumps it from the commit types (`feat!:`, `feat:`, others) of merged PRs.
 - `e2e/update-windows.mjs` (CI, Windows) installs and updates the app for the current user: never run
   it on someone's computer either.
+- The window's X does not end the app: it stops control and hides the window in the tray
+  (`close_to_tray` in `lib.rs`). Nothing may turn control on while it waits in the tray.
 - TypeScript is pinned to 6.0.x because typescript-eslint does not support 7 yet.
 - Run `npm run check`, `npm run build:e2e` and `npm run test:e2e` before opening a PR.

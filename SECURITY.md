@@ -16,7 +16,10 @@ hold from the first commit.
   that came later (checked with every capture). The sign takes no clicks or
   keys. On Windows captures leave it out; on Linux they show it, and without a
   compositor there is only the label.
-- **No window, no control.** Closing the app's window ends the app.
+- **No window, no control.** Closing the app's window stops control and the
+  agent, and the app waits in the tray, where nothing can turn control on: only
+  a click in the window does. The tray icon opens the window, stops control, or
+  quits. Without a tray icon, closing the window ends the app.
 - **One gate.** Every action goes through `Controller::perform`, whoever
   asks (`run` for the person, `run_for` for the agent). Checks are made there, right before the action, and not in the window.
 - **Decided on what is shown.** An action names the newest capture, at most 2

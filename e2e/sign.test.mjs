@@ -80,9 +80,21 @@ test('the sign is on the screen exactly while control is on', { timeout: 300_000
     return !seen.label && !seen.frame;
   });
 
-  // The sign's own windows do not keep the app alive.
+  // Closing the window stops control: the app waits in the tray, without its sign.
   await call('set_control_allowed', { allowed: true });
-  assert.equal(await app.close(), true, 'the app outlived its window');
+  assert.equal(await app.close(), false, 'the app ended instead of going to the tray');
+  assert.equal(await app.visible(), false, 'the window is still on the screen');
+  assert.equal((await call('get_control')).allowed, false);
+  await eventually('no sign once closed', async () => {
+    const seen = await look('sign-closed');
+    return !seen.label && !seen.frame;
+  });
+  // Starting the app again brings its window back. (On Linux the hand-over needs
+  // a desktop session bus, which the test's virtual screen does not have.)
+  if (windows) {
+    app.reopen();
+    await eventually('the window back', () => app.visible());
+  }
 });
 
 test('captures on Windows leave the sign out', { timeout: 300_000, skip: !windows }, async (t) => {

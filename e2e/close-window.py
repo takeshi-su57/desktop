@@ -1,4 +1,5 @@
-"""Asks the window with this exact title to close, as its X button does (X11)."""
+"""Asks the window with this exact title to close, as its X button does (X11).
+With --visible, prints whether it is on the screen instead."""
 
 import sys
 
@@ -16,6 +17,9 @@ def windows(parent):
 
 found = [w for w in windows(screen.screen().root) if w.get_wm_name() == sys.argv[1]]
 assert len(found) == 1, f"{len(found)} windows are called {sys.argv[1]}"
+if sys.argv[2:] == ["--visible"]:
+    print(str(found[0].get_attributes().map_state == X.IsViewable).lower())
+    sys.exit(0)
 message = ClientMessage(
     window=found[0],
     client_type=screen.intern_atom("WM_PROTOCOLS"),
