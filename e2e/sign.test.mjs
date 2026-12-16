@@ -80,11 +80,9 @@ test('the sign is on the screen exactly while control is on', { timeout: 300_000
     return !seen.label && !seen.frame;
   });
 
-  if (!windows) {
-    // The sign's own windows do not keep the app alive.
-    await call('set_control_allowed', { allowed: true });
-    assert.equal(await app.close(), true);
-  }
+  // The sign's own windows do not keep the app alive.
+  await call('set_control_allowed', { allowed: true });
+  assert.equal(await app.close(), true, 'the app outlived its window');
 });
 
 test('captures on Windows leave the sign out', { timeout: 300_000, skip: !windows }, async (t) => {

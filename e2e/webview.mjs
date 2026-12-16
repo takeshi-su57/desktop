@@ -1,5 +1,6 @@
 // Starts the built app and runs JavaScript in its window, the way each
 // system's web view allows it: WebDriver on Linux, DevTools on Windows.
+import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -49,6 +50,18 @@ async function openWindows(env) {
           [body, args],
         ),
       screenshot: () => page.screenshot(),
+      /** Asks the window to close, as its X button does, and says whether the app ended. */
+      close: async () => {
+        const code = `
+          Add-Type -Name W -Namespace U -MemberDefinition '
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+            [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);'
+          [U.W]::PostMessage([U.W]::FindWindow([NullString]::Value, 'LuckyPlans'), 0x10, 0, 0)`;
+        const asked = spawnSync('powershell', ['-NoProfile', '-Command', code]);
+        assert.equal(String(asked.stdout).trim(), 'True', String(asked.stderr));
+        await new Promise((done) => setTimeout(done, 5000));
+        return child.exitCode !== null;
+      },
       stop,
     };
   } catch (err) {
@@ -95,10 +108,11 @@ async function openLinux(env) {
   });
   return {
     run,
-    /** Closes the window as the person does, and says whether the app ended. */
+    /** Asks the window to close, as its X button does, and says whether the app ended. */
     close: async () => {
-      await ask('DELETE', `${session}/window`).catch(() => undefined);
-      await new Promise((done) => setTimeout(done, 2000));
+      const closer = resolve('e2e/close-window.py');
+      spawnSync('/usr/bin/python3', [closer, 'LuckyPlans'], { stdio: 'inherit' });
+      await new Promise((done) => setTimeout(done, 3000));
       return spawnSync('pgrep', ['-f', `^${APP}`]).status === 1;
     },
     screenshot: async () => Buffer.from(await ask('GET', `${session}/screenshot`), 'base64'),
