@@ -95,6 +95,9 @@ An update replaces the app's program, so it is held to these rules
   only at the start, before anyone has used the app, or when the app is closed.
 - **The window only asks.** It may read the state, ask for a check, and ask to
   restart; the core decides. It has no permission for Tauri's updater plugin.
+- **The plugin only checks.** The manifest and the installer are fetched by the
+  app's own HTTP client; Tauri's updater plugin then checks the signature and
+  the version, and runs the installer.
 - **Nothing is kept.** The installer stays in memory until it runs. A failed
   check or download changes nothing.
 - An update does not touch the sign-in, the server address or control, which is

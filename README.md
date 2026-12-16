@@ -180,6 +180,19 @@ On Linux the `.deb` could only be installed with root rights, so the app shows
 the new version and where to get it, and installs nothing. Copies that were not
 installed (`npm run dev`, the test build) do not look for updates.
 
+### The app closes a few seconds after it starts (Windows)
+
+Version 0.1.0 crashed on computers with an old network filter that Windows
+loads into every program (a Winsock LSP, for example `ASProxy64.dll` from an
+old Astrill VPN): the update check used sockets such filters break on. Later
+versions use the same plain connections as the rest of the app. 0.1.0 cannot
+update itself there, so install the newest `LuckyPlans_*_x64-setup.exe` from
+the releases page by hand once; the sign-in and server address are kept.
+
+If a later version closes the same way, the crash report names the module:
+`Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000} -MaxEvents 3 | fl Message`
+in PowerShell.
+
 ## Releasing
 
 Merging a PR to `main` releases (`.github/workflows/release.yml`), as the Chrome
