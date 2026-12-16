@@ -104,6 +104,9 @@ pub struct Room {
     memory: Mutex<Memory>,
     /// Wakes the publisher early: something changed.
     poke: (Mutex<bool>, Condvar),
+    /// Held for each publish, so they reach the server one after another and
+    /// the word that sharing stopped is never overtaken by an older picture.
+    sending: Mutex<()>,
     version: String,
     controller: Arc<Controller>,
     worker: Box<dyn Worker>,
@@ -141,6 +144,7 @@ impl Room {
         Arc::new(Self {
             memory: Mutex::new(Memory { state, ..Memory::default() }),
             poke: (Mutex::new(false), Condvar::new()),
+            sending: Mutex::new(()),
             version: parts.version,
             controller: parts.controller,
             worker: parts.worker,
@@ -199,7 +203,7 @@ impl Room {
     }
 
     fn end_sharing(self: &Arc<Self>, problem: Option<&str>) {
-        let was_sharing = {
+        let (was_sharing, turn) = {
             let mut memory = lock(&self.memory);
             let was = memory.state.sharing;
             memory.state.sharing = false;
@@ -209,14 +213,14 @@ impl Room {
             }
             memory.turn += 1;
             memory.sent_picture = None;
-            was
+            (was, memory.turn)
         };
         self.change(|_| {});
         if was_sharing && problem.is_none() {
             // The server drops the picture it has as soon as it hears this.
             let room = Arc::clone(self);
             thread::spawn(move || {
-                let _ = room.server.publish(&room.share_input(false, None, None));
+                let _ = room.publish_in(turn, &room.share_input(false, None, None));
             });
         }
     }
@@ -242,16 +246,25 @@ impl Room {
         self.change(|memory| memory.state.label = label);
     }
 
+    /// Publishes while `turn` is still the latest: after sharing starts or
+    /// stops, an older publish is dropped, and one already on its way is
+    /// finished before the next one starts.
+    fn publish_in(&self, turn: u64, share: &Value) -> Option<Result<Vec<Command>, RoomRefusal>> {
+        let _sending = lock(&self.sending);
+        if lock(&self.memory).turn != turn {
+            return None;
+        }
+        Some(self.server.publish(share))
+    }
+
     fn publish_while(self: Arc<Self>, turn: u64) {
         let current = || lock(&self.memory).turn == turn;
         while current() {
             let (display, picture) = self.look();
             let image = picture.as_ref().map(|(image, _)| image.clone());
             let share = self.share_input(true, display.as_ref(), image);
-            if !current() {
-                return;
-            }
-            match self.server.publish(&share) {
+            let Some(published) = self.publish_in(turn, &share) else { return };
+            match published {
                 Ok(commands) => {
                     self.change(|memory| {
                         memory.state.published_at = Some(now_ms());
@@ -384,13 +397,15 @@ impl Room {
             }
             "pause" => {
                 // Sharing ends from here on; the next publish says so.
+                let mut turn = 0;
                 self.change(|memory| {
                     memory.state.sharing = false;
                     memory.state.tasks = false;
                     memory.turn += 1;
                     memory.sent_picture = None;
+                    turn = memory.turn;
                 });
-                let _ = self.server.publish(&self.share_input(false, None, None));
+                let _ = self.publish_in(turn, &self.share_input(false, None, None));
                 Ok("Sharing is off.".into())
             }
             kind @ ("task" | "answer") => self.start(kind == "answer", command),
@@ -549,9 +564,17 @@ mod tests {
         /// Handed out with the next publish.
         waiting: Arc<Mutex<Vec<Command>>>,
         refuse: Arc<Mutex<Option<RoomRefusal>>>,
+        /// A publish of a shared screen takes this long, like a slow network.
+        slow: Arc<Mutex<Duration>>,
+        /// Publishes begun, finished or not.
+        begun: Arc<AtomicUsize>,
     }
     impl Server for FakeServer {
         fn publish(&self, share: &Value) -> Result<Vec<Command>, RoomRefusal> {
+            self.begun.fetch_add(1, Ordering::SeqCst);
+            if share["sharing"] == true {
+                thread::sleep(*lock(&self.slow));
+            }
             lock(&self.shares).push(share.clone());
             if let Some(refusal) = lock(&self.refuse).take() {
                 return Err(refusal);
@@ -590,6 +613,8 @@ mod tests {
         reports: Reports,
         waiting: Arc<Mutex<Vec<Command>>>,
         refuse: Arc<Mutex<Option<RoomRefusal>>>,
+        slow: Arc<Mutex<Duration>>,
+        begun: Arc<AtomicUsize>,
     }
 
     fn world() -> World {
@@ -608,6 +633,7 @@ mod tests {
             server.waiting.clone(),
             server.refuse.clone(),
         );
+        let (slow, begun) = (server.slow.clone(), server.begun.clone());
         let room = Room::new(Parts {
             device: ("device-1".into(), "Office PC".into()),
             version: "9.9.9".into(),
@@ -618,7 +644,7 @@ mod tests {
             every: Duration::from_millis(20),
             on_change: Box::new(|_| {}),
         });
-        World { room, controller, worker, eyes, shares, reports, waiting, refuse }
+        World { room, controller, worker, eyes, shares, reports, waiting, refuse, slow, begun }
     }
 
     fn command(id: &str, kind: &str, text: Option<&str>) -> Command {
@@ -675,6 +701,22 @@ mod tests {
         let count = lock(&w.shares).len();
         thread::sleep(Duration::from_millis(80));
         assert_eq!(lock(&w.shares).len(), count, "nothing after sharing stopped");
+    }
+
+    #[test]
+    fn the_word_that_sharing_stopped_comes_last() {
+        let w = world();
+        *lock(&w.slow) = Duration::from_millis(300);
+        w.room.share(7);
+        // A picture is on its way when the person stops sharing.
+        eventually("a publish on its way", || w.begun.load(Ordering::SeqCst) >= 1);
+        w.room.unshare();
+        eventually("two publishes", || lock(&w.shares).len() >= 2);
+        thread::sleep(Duration::from_millis(100));
+        let shares = lock(&w.shares);
+        assert_eq!(shares.len(), 2, "{shares:?}");
+        assert_eq!(shares[0]["sharing"], true);
+        assert_eq!(shares[1]["sharing"], false, "the room is told last that sharing stopped");
     }
 
     #[test]
