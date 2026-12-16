@@ -22,10 +22,11 @@ async function retry(work) {
 }
 
 /** Returns `run(body, ...args)` (an async function body; args as `args`), `screenshot` and `stop`. */
-export const openApp = () => (process.platform === 'win32' ? openWindows() : openLinux());
+export const openApp = (env = {}) =>
+  process.platform === 'win32' ? openWindows(env) : openLinux(env);
 
-async function openWindows() {
-  const child = spawn(APP, [], { stdio: 'ignore' });
+async function openWindows(env) {
+  const child = spawn(APP, [], { stdio: 'ignore', env: { ...process.env, ...env } });
   child.on('exit', (code) => console.info(`the app ended with code ${code}`));
   let browser;
   const stop = async () => {
@@ -56,13 +57,13 @@ async function openWindows() {
   }
 }
 
-async function openLinux() {
+async function openLinux(env) {
   const base = 'http://127.0.0.1:4445';
   const driver = spawn('WebKitWebDriver', ['--port=4445'], {
     stdio: 'inherit',
     // Its own process group, so stopping it takes the app along.
     detached: true,
-    env: { ...process.env, TAURI_WEBVIEW_AUTOMATION: 'true' },
+    env: { ...process.env, TAURI_WEBVIEW_AUTOMATION: 'true', ...env },
   });
   const ask = async (method, path, body) => {
     const response = await fetch(base + path, {
@@ -94,6 +95,12 @@ async function openLinux() {
   });
   return {
     run,
+    /** Closes the window as the person does, and says whether the app ended. */
+    close: async () => {
+      await ask('DELETE', `${session}/window`).catch(() => undefined);
+      await new Promise((done) => setTimeout(done, 2000));
+      return spawnSync('pgrep', ['-f', `^${APP}`]).status === 1;
+    },
     screenshot: async () => Buffer.from(await ask('GET', `${session}/screenshot`), 'base64'),
     stop: async () => {
       await ask('DELETE', session).catch(() => undefined);

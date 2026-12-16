@@ -5,13 +5,17 @@ import { Button, Card, ErrorText } from './ui';
 export function ControlCard({ control }: { control: ControlState | null }) {
   const [error, setError] = useState<string | null>(null);
 
+  const [busy, setBusy] = useState(false);
+
   const setAllowed = async (allowed: boolean) => {
     setError(null);
+    setBusy(true);
     try {
       await desktop.setControlAllowed(allowed);
     } catch (err) {
       setError(messageOf(err));
     }
+    setBusy(false);
   };
 
   if (!control) return null;
@@ -28,7 +32,10 @@ export function ControlCard({ control }: { control: ControlState | null }) {
             Stop
           </Button>
         ) : (
-          <Button disabled={control.unavailable !== null} onClick={() => void setAllowed(true)}>
+          <Button
+            disabled={busy || control.unavailable !== null}
+            onClick={() => void setAllowed(true)}
+          >
             Allow control
           </Button>
         )}

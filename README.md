@@ -11,6 +11,8 @@ Today it can:
 - click, double-click, right-click, move, scroll, type and press keys on it,
   only while **Allow control** is on (off at every start;
   <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F12</kbd> stops it from anywhere),
+- show a sign on every display while control is on: an amber frame and a label
+  with the stop keys,
 - sign in with a LuckyPlans account and keep a live link to the server while
   signed in: it reconnects by itself, and shows the server's version.
 
@@ -66,6 +68,7 @@ src-tauri/            the core (Rust)
   src/
     lib.rs            window, stop keys, the calls the window can make
     controller.rs     the gate every action passes (see SECURITY.md)
+    sign.rs           the "control is on" sign; its page is sign.html
     actions.rs        the actions, their checks and wording
     screen.rs         eyes: displays, captures, capture pixel -> screen pixel
     input.rs          hands: the only file that uses the input library

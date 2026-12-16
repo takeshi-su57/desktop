@@ -10,6 +10,13 @@ hold from the first commit.
 - **Stop from anywhere.** Ctrl+Shift+F12 turns control off, also in the middle
   of a long text. If those keys cannot be registered, control
   cannot be turned on.
+- **A sign everyone sees.** While control is on, every display has an amber
+  frame and a label with the stop keys, above all other windows. Control turns
+  on only once the sign is up, and stops when it cannot be shown on a display
+  that came later (checked with every capture). The sign takes no clicks or
+  keys. On Windows captures leave it out; on Linux they show it, and without a
+  compositor there is only the label.
+- **No window, no control.** Closing the app's window ends the app.
 - **One gate.** Every action goes through `Controller::run`, whoever
   asks. Checks are made there, right before the action, and not in the window.
 - **Decided on what is shown.** An action names the newest capture, at most 2
@@ -40,7 +47,7 @@ hold from the first commit.
 
 Nothing outside the computer can ask for an action today. Before that changes:
 
-- the person sees on the screen, at all times, that control is on and who acts;
+- the sign also says who acts;
 - the server request carries the signed-in person, and this app checks every
   action again: it has the last word;
 - sending captures to the server gets its own switch, off by default;

@@ -6,12 +6,13 @@ use crate::{
     actions::{Action, Direction, Keys, looks_like_secret},
     input::{InputDriver, MouseButton},
     screen::Frame,
+    sign::Sign,
 };
 use serde::Serialize;
 use std::{
     collections::VecDeque,
     sync::{
-        Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -60,6 +61,13 @@ type OnChange = Box<dyn Fn(&ControlState) + Send + Sync>;
 pub struct Controller {
     /// Read between single keys too, so Stop also ends a long text half way.
     allowed: AtomicBool,
+    /// How often control was stopped, so a stop is never lost to a switching
+    /// on that is still under way. Held only for a moment.
+    stops: Mutex<u64>,
+    sign: Arc<dyn Sign>,
+    /// Held while the sign goes up or down. Never wait for it on the window's
+    /// thread, which the sign needs.
+    sign_turn: Mutex<()>,
     /// Held for a whole action: one at a time.
     driver: Mutex<Result<Box<dyn InputDriver>, String>>,
     unavailable: Option<String>,
@@ -75,17 +83,21 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Controller {
     pub fn new(
         driver: Result<Box<dyn InputDriver>, String>,
+        sign: Arc<dyn Sign>,
         stop_shortcut: &'static str,
         on_change: OnChange,
-    ) -> Self {
-        Self {
+    ) -> Arc<Self> {
+        Arc::new(Self {
             allowed: AtomicBool::new(false),
+            stops: Mutex::default(),
+            sign,
+            sign_turn: Mutex::default(),
             unavailable: driver.as_ref().err().cloned(),
             driver: Mutex::new(driver),
             stop_shortcut,
             memory: Mutex::default(),
             on_change,
-        }
+        })
     }
 
     pub fn state(&self) -> ControlState {
@@ -97,16 +109,62 @@ impl Controller {
         }
     }
 
-    /// The person's switch. Off at every start and never saved. Never waits
-    /// for a running action: that one sees the change and ends.
-    pub fn set_allowed(&self, allowed: bool) -> Result<(), String> {
-        if let (true, Some(reason)) = (allowed, &self.unavailable) {
+    /// The person's switch on. Off at every start and never saved. Control is
+    /// on only once the sign is on the screen, so this takes a moment.
+    pub fn allow(self: &Arc<Self>) -> Result<(), String> {
+        if let Some(reason) = &self.unavailable {
             return Err(reason.clone());
         }
-        if self.allowed.swap(allowed, Ordering::SeqCst) != allowed {
-            self.record(if allowed { "control allowed" } else { "control stopped" }.into(), None);
+        let stops = *lock(&self.stops);
+        let _turn = lock(&self.sign_turn);
+        if self.allowed.load(Ordering::SeqCst) {
+            return Ok(());
         }
+        self.sign.show().map_err(|reason| {
+            format!("Control stays off, because its sign cannot be shown: {reason}.")
+        })?;
+        {
+            let now = lock(&self.stops);
+            if *now != stops {
+                drop(now);
+                self.sign.hide();
+                return Err("Control was stopped.".to_owned());
+            }
+            self.allowed.store(true, Ordering::SeqCst);
+        }
+        self.record("control allowed".to_owned(), None);
         Ok(())
+    }
+
+    /// The switch off, at once: a running action sees the change and ends. The
+    /// sign goes a moment later.
+    pub fn stop(self: &Arc<Self>) {
+        let was_allowed = {
+            let mut stops = lock(&self.stops);
+            *stops += 1;
+            self.allowed.swap(false, Ordering::SeqCst)
+        };
+        if !was_allowed {
+            return;
+        }
+        self.record("control stopped".to_owned(), None);
+        let controller = Arc::clone(self);
+        std::thread::spawn(move || {
+            let _turn = lock(&controller.sign_turn);
+            if !controller.allowed.load(Ordering::SeqCst) {
+                controller.sign.hide();
+            }
+        });
+    }
+
+    /// While control is on, brings the sign to displays that came or changed;
+    /// where that fails, control stops.
+    pub fn renew_sign(self: &Arc<Self>) {
+        let turn = lock(&self.sign_turn);
+        if self.allowed.load(Ordering::SeqCst) && self.sign.show().is_err() {
+            drop(turn);
+            self.stop();
+        }
     }
 
     /// The newest capture: the only one actions may be decided on.
@@ -277,8 +335,39 @@ mod tests {
         }
     }
 
-    fn controller(fake: &Fake) -> Controller {
-        Controller::new(Ok(Box::new(fake.clone())), "Ctrl+Shift+F12", Box::new(|_| {}))
+    /// Keeps whether it is up, and can be made to fail or to take its time.
+    #[derive(Default)]
+    struct FakeSign {
+        up: AtomicBool,
+        fails: AtomicBool,
+        slow: Option<Mutex<Handshake>>,
+    }
+
+    impl Sign for FakeSign {
+        fn show(&self) -> Result<(), String> {
+            if let Some(slow) = &self.slow {
+                let (tell, wait) = &*lock(slow);
+                tell.send(()).unwrap();
+                wait.recv().unwrap();
+            }
+            if self.fails.load(Ordering::SeqCst) {
+                return Err("no screen".into());
+            }
+            self.up.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+        fn hide(&self) {
+            self.up.store(false, Ordering::SeqCst);
+        }
+    }
+
+    fn with_sign(fake: &Fake, sign: &Arc<FakeSign>) -> Arc<Controller> {
+        let sign: Arc<dyn Sign> = sign.clone();
+        Controller::new(Ok(Box::new(fake.clone())), sign, "Ctrl+Shift+F12", Box::new(|_| {}))
+    }
+
+    fn controller(fake: &Fake) -> Arc<Controller> {
+        with_sign(fake, &Arc::default())
     }
 
     fn frame(id: &str) -> Frame {
@@ -305,9 +394,9 @@ mod tests {
         let controller = controller(&fake);
         controller.saw(frame("a"));
         assert_eq!(controller.run(&click("a", 10)), Err(OFF.into()));
-        controller.set_allowed(true).unwrap();
+        controller.allow().unwrap();
         controller.run(&click("a", 10)).unwrap();
-        controller.set_allowed(false).unwrap();
+        controller.stop();
         assert_eq!(controller.run(&click("a", 10)), Err(OFF.into()));
         assert_eq!(*lock(&fake.done), ["move 1021 41", "click Left"]);
     }
@@ -316,7 +405,7 @@ mod tests {
     fn refuses_a_replaced_or_old_capture_and_a_point_outside() {
         let fake = Fake::default();
         let controller = controller(&fake);
-        controller.set_allowed(true).unwrap();
+        controller.allow().unwrap();
         controller.saw(frame("a"));
         controller.saw(frame("b"));
         assert!(controller.run(&click("a", 1)).unwrap_err().contains("captured again"));
@@ -331,7 +420,7 @@ mod tests {
     #[test]
     fn limits_actions_per_minute() {
         let controller = controller(&Fake::default());
-        controller.set_allowed(true).unwrap();
+        controller.allow().unwrap();
         controller.saw(frame("a"));
         for _ in 0..MAX_PER_MINUTE {
             controller.run(&click("a", 1)).unwrap();
@@ -345,7 +434,7 @@ mod tests {
     fn never_types_a_secret_and_never_lists_text() {
         let fake = Fake::default();
         let controller = controller(&fake);
-        controller.set_allowed(true).unwrap();
+        controller.allow().unwrap();
         controller.saw(frame("a"));
         assert!(controller.run(&text(&"ab".repeat(32))).unwrap_err().contains("never typed"));
         controller.run(&text("hello")).unwrap();
@@ -360,12 +449,12 @@ mod tests {
         let (go, wait) = mpsc::channel();
         let fake = Fake { typed: Some(Arc::new(Mutex::new((tell, wait)))), ..Fake::default() };
         let controller = controller(&fake);
-        controller.set_allowed(true).unwrap();
+        controller.allow().unwrap();
         controller.saw(frame("a"));
         std::thread::scope(|scope| {
             let typing = scope.spawn(|| controller.run(&text("hello")));
             told.recv().unwrap();
-            controller.set_allowed(false).unwrap();
+            controller.stop();
             go.send(()).unwrap();
             assert_eq!(typing.join().unwrap(), Err(OFF.into()));
         });
@@ -374,8 +463,62 @@ mod tests {
 
     #[test]
     fn cannot_be_allowed_where_control_is_impossible() {
-        let controller = Controller::new(Err("Wayland".into()), "Ctrl+Shift+F12", Box::new(|_| {}));
-        assert_eq!(controller.set_allowed(true), Err("Wayland".into()));
+        let controller = Controller::new(
+            Err("Wayland".into()),
+            Arc::new(FakeSign::default()),
+            "Ctrl+Shift+F12",
+            Box::new(|_| {}),
+        );
+        assert_eq!(controller.allow(), Err("Wayland".into()));
         assert!(!controller.state().allowed);
+    }
+    #[test]
+    fn the_sign_is_up_exactly_while_control_is_on() {
+        let sign = Arc::new(FakeSign::default());
+        let up = || sign.up.load(Ordering::SeqCst);
+        let controller = with_sign(&Fake::default(), &sign);
+        controller.allow().unwrap();
+        assert!(up());
+        controller.stop();
+        for _ in 0..200 {
+            if !up() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!up());
+
+        sign.fails.store(true, Ordering::SeqCst);
+        assert!(controller.allow().unwrap_err().contains("sign cannot be shown"));
+        assert!(!controller.state().allowed);
+    }
+
+    #[test]
+    fn control_stops_when_the_sign_is_lost() {
+        let sign = Arc::new(FakeSign::default());
+        let controller = with_sign(&Fake::default(), &sign);
+        controller.allow().unwrap();
+        controller.renew_sign();
+        assert!(controller.state().allowed);
+        sign.fails.store(true, Ordering::SeqCst);
+        controller.renew_sign();
+        assert!(!controller.state().allowed);
+    }
+
+    #[test]
+    fn a_stop_while_the_sign_goes_up_wins() {
+        let (tell, told) = mpsc::channel();
+        let (go, wait) = mpsc::channel();
+        let sign =
+            Arc::new(FakeSign { slow: Some(Mutex::new((tell, wait))), ..FakeSign::default() });
+        let controller = with_sign(&Fake::default(), &sign);
+        std::thread::scope(|scope| {
+            let allowing = scope.spawn(|| controller.allow());
+            told.recv().unwrap();
+            controller.stop();
+            go.send(()).unwrap();
+            assert_eq!(allowing.join().unwrap(), Err("Control was stopped.".into()));
+        });
+        assert!(!controller.state().allowed && !sign.up.load(Ordering::SeqCst));
     }
 }

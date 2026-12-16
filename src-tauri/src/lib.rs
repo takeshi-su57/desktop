@@ -7,14 +7,18 @@ mod controller;
 mod input;
 mod screen;
 mod server;
+mod sign;
 
 use account::{Account, AccountState, Keychain};
 use actions::Action;
 use controller::{ControlState, Controller};
 use screen::{Capture, DisplayInfo};
 use server::{Ping, Settings};
+use sign::ScreenSign;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 const STOP_SHORTCUT: &str = "Ctrl+Shift+F12";
@@ -81,6 +85,8 @@ fn list_displays() -> Result<Vec<DisplayInfo>, String> {
 
 #[tauri::command(async)]
 fn capture(controller: State<'_, Arc<Controller>>, display_id: u32) -> Result<Capture, String> {
+    // First, so a display that came since has the sign before anything is done there.
+    controller.renew_sign();
     let (capture, frame) = screen::capture(display_id)?;
     controller.saw(frame);
     Ok(capture)
@@ -96,7 +102,12 @@ fn set_control_allowed(
     controller: State<'_, Arc<Controller>>,
     allowed: bool,
 ) -> Result<(), String> {
-    controller.set_allowed(allowed)
+    if allowed {
+        controller.allow()
+    } else {
+        controller.stop();
+        Ok(())
+    }
 }
 
 #[tauri::command(async)]
@@ -113,8 +124,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // No way to stop from the keyboard, no control.
     let stop = app.global_shortcut().on_shortcut(STOP_SHORTCUT, |app, _, event| {
         if event.state == ShortcutState::Pressed {
-            // Turning control off cannot fail.
-            let _ = app.state::<Arc<Controller>>().set_allowed(false);
+            app.state::<Arc<Controller>>().stop();
         }
     });
     let driver = stop
@@ -122,15 +132,16 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|()| input::load());
 
     let handle = app.handle().clone();
-    app.manage(Arc::new(Controller::new(
+    app.manage(Controller::new(
         driver,
+        Arc::new(ScreenSign::new(app.handle().clone())),
         STOP_SHORTCUT,
         Box::new(move |state| {
             if let Err(err) = handle.emit(CONTROL_CHANGED, state) {
                 eprintln!("The window was not told about a change: {err}");
             }
         }),
-    )));
+    ));
 
     let handle = app.handle().clone();
     let account = Account::new(
@@ -150,16 +161,30 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .title("LuckyPlans")
         .inner_size(960.0, 760.0)
         .min_inner_size(640.0, 480.0)
-        // The window shows our own page only.
-        .on_navigation(|url| {
-            url.scheme() == "tauri"
-                || url.host_str() == Some("tauri.localhost")
-                || (cfg!(debug_assertions) && url.host_str() == Some("localhost"))
-        });
-    #[cfg(all(windows, feature = "e2e"))]
-    let window = window.additional_browser_args("--remote-debugging-port=9333");
-    window.build()?;
+        .on_navigation(is_our_page);
+    for_tests(window).build()?;
     Ok(())
+}
+
+/// Windows show our own pages only.
+fn is_our_page(url: &tauri::Url) -> bool {
+    url.scheme() == "tauri"
+        || url.host_str() == Some("tauri.localhost")
+        || (cfg!(debug_assertions) && url.host_str() == Some("localhost"))
+}
+
+type WindowBuilder<'a, M> = WebviewWindowBuilder<'a, tauri::Wry, M>;
+
+/// The debugging port of the test build. Web views that share their data must
+/// all have the same arguments, so every window goes through here.
+#[cfg(all(windows, feature = "e2e"))]
+fn for_tests<M: Manager<tauri::Wry>>(window: WindowBuilder<'_, M>) -> WindowBuilder<'_, M> {
+    window.additional_browser_args("--remote-debugging-port=9333")
+}
+
+#[cfg(not(all(windows, feature = "e2e")))]
+fn for_tests<M: Manager<tauri::Wry>>(window: WindowBuilder<'_, M>) -> WindowBuilder<'_, M> {
+    window
 }
 
 /// Starts the app and returns when its window is closed.
@@ -191,6 +216,16 @@ pub fn run() {
             set_control_allowed,
             run_action
         ])
-        .run(tauri::generate_context!())
-        .expect("the app could not start");
+        .build(tauri::generate_context!())
+        .expect("the app could not start")
+        .run(|app, event| {
+            // The sign has windows too, and they would keep the app running,
+            // with control on and no window to turn it off.
+            if let RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } = event
+                && label == "main"
+            {
+                app.state::<Arc<Controller>>().stop();
+                app.exit(0);
+            }
+        });
 }

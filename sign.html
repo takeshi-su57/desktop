@@ -1,0 +1,51 @@
+<!doctype html>
+<!-- The "control is on" sign (src-tauri/src/sign.rs). No script: the window's size decides. -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>LuckyPlans control sign</title>
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        background: transparent;
+        cursor: default;
+        user-select: none;
+      }
+      p {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.5em;
+        margin: 0;
+        background: #f59b24;
+        color: #1a1204;
+        font:
+          600 13px system-ui,
+          sans-serif;
+        white-space: nowrap;
+      }
+      /* Over a whole display: a frame, with the label hanging from its top. */
+      @media (min-height: 200px) {
+        body {
+          box-sizing: border-box;
+          border: 5px solid #f59b24;
+        }
+        p {
+          inset: 0 auto auto 50%;
+          width: 480px;
+          height: 34px;
+          transform: translateX(-50%);
+          border-radius: 0 0 10px 10px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <p>LuckyPlans can use this computer · Ctrl+Shift+F12 stops it</p>
+  </body>
+</html>
