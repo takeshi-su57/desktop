@@ -1,10 +1,10 @@
 //! Who is signed in, and the live link that stays open while they are. The
 //! token never leaves the core: the window only gets `AccountState`.
 
-use crate::api::{self, LinkEnd, ServerStatus, SignedIn};
+use crate::api::{self, Command, LinkEnd, ServerStatus, SignedIn};
 use serde::{Deserialize, Serialize};
 use std::{
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -97,12 +97,15 @@ struct Memory {
 }
 
 type OnChange = Box<dyn Fn(&AccountState) + Send + Sync>;
+/// This computer's id in the device room, and who takes its commands.
+type CommandSink = (String, Box<dyn Fn(Command) + Send + Sync>);
 
 pub struct Account {
     memory: Mutex<Memory>,
     /// Held while the saved session is read or changed.
     vault: Mutex<Box<dyn Vault>>,
     on_change: OnChange,
+    commands: OnceLock<CommandSink>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -111,7 +114,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Account {
     pub fn new(vault: Box<dyn Vault>, on_change: OnChange) -> Arc<Self> {
-        Arc::new(Self { memory: Mutex::default(), vault: Mutex::new(vault), on_change })
+        Arc::new(Self {
+            memory: Mutex::default(),
+            vault: Mutex::new(vault),
+            on_change,
+            commands: OnceLock::new(),
+        })
+    }
+
+    /// The link also listens for the device room's commands to this computer,
+    /// from the next time it connects. Set once.
+    pub fn take_commands(&self, device_id: String, sink: Box<dyn Fn(Command) + Send + Sync>) {
+        let _ = self.commands.set((device_id, sink));
     }
 
     pub fn state(&self) -> AccountState {
@@ -230,12 +244,21 @@ impl Account {
         let wanted = || self.turn() == turn;
         let mut attempt = 0;
         while wanted() {
-            let end =
-                api::listen(&session.server_url, &session.access_token, &wanted, &mut |status| {
+            let commands = self.commands.get().map(|(id, sink)| {
+                let take: &dyn Fn(Command) = &**sink;
+                (id.as_str(), take)
+            });
+            let end = api::listen(
+                &session.server_url,
+                &session.access_token,
+                &wanted,
+                &mut |status| {
                     attempt = 0;
                     let ServerStatus { version, run_state } = status;
                     self.set_link(turn, Link::Connected { version, run_state });
-                });
+                },
+                commands,
+            );
             let reason = match end {
                 LinkEnd::Stopped => return,
                 LinkEnd::Refused => {

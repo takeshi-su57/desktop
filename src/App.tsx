@@ -4,12 +4,14 @@ import {
   type AccountState,
   type AgentState,
   type ControlState,
+  type RoomState,
   type UpdateState,
 } from './api';
 import iconUrl from './assets/icon.svg';
 import { AccountCard } from './components/AccountCard';
 import { AgentCard } from './components/AgentCard';
 import { ControlCard } from './components/ControlCard';
+import { RoomCard } from './components/RoomCard';
 import { ScreenCard } from './components/ScreenCard';
 import { ServerCard } from './components/ServerCard';
 import { UpdateCard, UpdateStatus } from './components/UpdateCard';
@@ -20,6 +22,7 @@ export function App() {
   const [agent, setAgent] = useState<AgentState | null>(null);
   const [control, setControl] = useState<ControlState | null>(null);
   const [update, setUpdate] = useState<UpdateState | null>(null);
+  const [room, setRoom] = useState<RoomState | null>(null);
 
   useEffect(() => {
     void desktop.version().then(setVersion);
@@ -27,11 +30,13 @@ export function App() {
     void desktop.getAccount().then(setAccount);
     void desktop.getAgent().then(setAgent);
     void desktop.getUpdate().then(setUpdate);
+    void desktop.getRoom().then(setRoom);
     const stops = [
       desktop.onControl(setControl),
       desktop.onAccount(setAccount),
       desktop.onAgent(setAgent),
       desktop.onUpdate(setUpdate),
+      desktop.onRoom(setRoom),
     ];
     // Once someone types or clicks here, an update never closes the window by itself.
     const used = () => {
@@ -57,6 +62,7 @@ export function App() {
         <UpdateCard update={update} />
         <AccountCard account={account} />
         <AgentCard agent={agent} account={account} control={control} />
+        <RoomCard room={room} account={account} control={control} />
         <ControlCard control={control} />
         <ScreenCard control={control} />
         <ServerCard />

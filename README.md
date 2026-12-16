@@ -95,6 +95,7 @@ src-tauri/            the core (Rust)
     lib.rs            window, stop keys, the calls the window can make
     controller.rs     the gate every action passes (see SECURITY.md)
     agent.rs          the agent: capture, ask, act, until the task is done
+    room.rs           the device room: sharing, and tasks from the web app
     sign.rs           the "control is on" sign; its page is sign.html
     tray.rs           the icon in the notification area and its menu
     actions.rs        the actions, their checks and wording
@@ -139,6 +140,24 @@ A new action is added in `actions.rs` first, then in `controller.rs` and
 Its prompt, model and limits are in the server's repository (`docs/desktop-agent.md`).
 The server and its research nodes need the release that has the desktop agent; until
 then the app says so. `e2e/agent.test.mjs` runs all of it with a stand-in for the model.
+
+## The device room
+
+Admins of your LuckyPlans server can watch this computer in the web app's device
+room and give the agent a task, if you allow it in the **Device room** card:
+
+1. Name the computer (by default "Windows PC" or "Linux PC"; not its own name).
+2. **Share with the room** sends a picture of the chosen display every 5 seconds
+   while it changes (`publishDesktopShare`, with a random id for this computer
+   kept in the settings file), and what the agent is doing.
+3. **Take tasks from the room** lets an admin start the agent. Commands come on
+   the live link (`desktopShareCommands`) and with every publish; the app checks
+   each one and answers it (`reportDesktopShareCommand`).
+
+Both switches are off at every start. Any stop turns tasks off; closing the
+window stops sharing. SECURITY.md has the rules. The server needs the release
+that has the room; until then, sharing turns itself off and says so.
+`e2e/room.test.mjs` runs it with a stand-in server.
 
 ## Signing in and the server link
 

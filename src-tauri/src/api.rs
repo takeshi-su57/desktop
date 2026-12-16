@@ -193,6 +193,94 @@ pub fn reset_agent(server_url: &str, access_token: &str) -> Result<bool, AgentEr
     agent_call(server_url, access_token, (RESET_AGENT, "resetRoleChat"), &json!({}))
 }
 
+// The device room (room.rs, and docs/device-room.md in the server's repository).
+
+/// Something the room asks this computer. Data to check, like an agent's answer.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Command {
+    pub id: String,
+    /// task, answer, stop or pause.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub text: Option<String>,
+    /// The admin who asked, by name.
+    pub by: Option<String>,
+    /// How long ago it was asked, by the server's clock.
+    pub age_ms: u64,
+}
+
+const COMMAND_FIELDS: &str = "id type text by ageMs";
+
+fn publish_share_query() -> String {
+    format!(
+        "mutation DesktopSharePublish($input: DesktopShareInput!) {{
+  publishDesktopShare(input: $input) {{ commands {{ {COMMAND_FIELDS} }} }}
+}}"
+    )
+}
+
+const REPORT_COMMAND: &str =
+    "mutation DesktopShareReport($id: String!, $ok: Boolean!, $message: String) {
+  reportDesktopShareCommand(id: $id, ok: $ok, message: $message)
+}";
+
+fn commands_query() -> String {
+    format!(
+        "subscription DesktopShareCommands($deviceId: String!) {{
+  desktopShareCommands(deviceId: $deviceId) {{ {COMMAND_FIELDS} }}
+}}"
+    )
+}
+
+/// Why the room did not take what this computer sent.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RoomRefusal {
+    /// A server from before the room.
+    Unsupported,
+    SignedOut,
+    /// In the server's words, or why it could not be reached.
+    Other(String),
+}
+
+/// What a server from before a field says about it.
+fn unknown_field(message: &str) -> bool {
+    message.starts_with("Cannot query field") || message.starts_with("Unknown type")
+}
+
+/// Sends this computer's share; answers with the commands waiting for it.
+pub fn publish_share(
+    server_url: &str,
+    access_token: &str,
+    share: &Value,
+) -> Result<Vec<Command>, RoomRefusal> {
+    let mut body =
+        post(server_url, Some(access_token), &publish_share_query(), &json!({ "input": share }))
+            .map_err(|err| RoomRefusal::Other(err.to_string()))?;
+    match first_error(&body) {
+        Some(UNAUTHORIZED) => return Err(RoomRefusal::SignedOut),
+        Some(message) if unknown_field(message) => return Err(RoomRefusal::Unsupported),
+        Some(message) => return Err(RoomRefusal::Other(message.to_owned())),
+        None => {}
+    }
+    serde_json::from_value(body["data"]["publishDesktopShare"]["commands"].take())
+        .map_err(|_| RoomRefusal::Other(Failure::Unclear(200).to_string()))
+}
+
+/// Tells the room what came of a command. Best effort: it gives up after 30 s.
+pub fn report_command(
+    server_url: &str,
+    access_token: &str,
+    id: &str,
+    ok: bool,
+    message: &str,
+) -> Result<(), String> {
+    let variables = json!({ "id": id, "ok": ok, "message": message });
+    let body = post(server_url, Some(access_token), REPORT_COMMAND, &variables)
+        .map_err(|err| err.to_string())?;
+    first_error(&body).map_or(Ok(()), |message| Err(message.to_owned()))
+}
+
 const UNAUTHORIZED: &str = "Unauthorized";
 
 fn first_error(answer: &Value) -> Option<&str> {
@@ -229,14 +317,20 @@ pub enum LinkEnd {
     Lost(String),
 }
 
+/// Where commands from the device room go: this computer's id, and who takes them.
+pub type Commands<'a> = Option<(&'a str, &'a dyn Fn(Command))>;
+
 /// Opens the link and reports until it ends. `wanted` is asked twice a second.
+/// With `commands`, it also listens for the device room's commands to this
+/// computer; a server without the room just sends none.
 pub fn listen(
     server_url: &str,
     access_token: &str,
     wanted: &dyn Fn() -> bool,
     report: &mut dyn FnMut(ServerStatus),
+    commands: Commands<'_>,
 ) -> LinkEnd {
-    match try_listen(server_url, access_token, wanted, report) {
+    match try_listen(server_url, access_token, wanted, report, commands) {
         Ok(end) => end,
         Err(_) if !wanted() => LinkEnd::Stopped,
         Err(reason) => LinkEnd::Lost(reason),
@@ -250,6 +344,7 @@ fn try_listen(
     access_token: &str,
     wanted: &dyn Fn() -> bool,
     report: &mut dyn FnMut(ServerStatus),
+    commands: Commands<'_>,
 ) -> Result<LinkEnd, String> {
     let mut socket = connect(server_url)?;
     send(
@@ -288,12 +383,33 @@ fn try_listen(
 
         let message: Value = serde_json::from_str(text.as_str())
             .map_err(|_| "The server sent something unreadable.".to_owned())?;
+        let for_commands = message["id"] == "commands";
         match message["type"].as_str() {
-            Some("connection_ack") => send(
-                &mut socket,
-                &json!({ "id": "status", "type": "subscribe", "payload": { "query": STATUS } }),
-            )?,
+            Some("connection_ack") => {
+                send(
+                    &mut socket,
+                    &json!({ "id": "status", "type": "subscribe", "payload": { "query": STATUS } }),
+                )?;
+                if let Some((device_id, _)) = commands {
+                    let payload = json!({ "query": commands_query(), "variables": { "deviceId": device_id } });
+                    send(
+                        &mut socket,
+                        &json!({ "id": "commands", "type": "subscribe", "payload": payload }),
+                    )?;
+                }
+            }
             Some("ping") => send(&mut socket, &json!({ "type": "pong" }))?,
+            // Commands have their own stream; a server without the room refuses
+            // it, and the status goes on.
+            Some("next") if for_commands => {
+                let command = serde_json::from_value::<Command>(
+                    message["payload"]["data"]["desktopShareCommands"].clone(),
+                );
+                if let (Some((_, take)), Ok(command)) = (commands, command) {
+                    take(command);
+                }
+            }
+            Some("error" | "complete") if for_commands => {}
             Some("next") => {
                 let payload = &message["payload"];
                 if let Some(reason) = first_error(payload) {

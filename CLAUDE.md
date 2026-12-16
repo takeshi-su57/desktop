@@ -26,5 +26,9 @@
   it on someone's computer either.
 - The window's X does not end the app: it stops control and hides the window in the tray
   (`close_to_tray` in `lib.rs`). Nothing may turn control on while it waits in the tray.
+- The device room (`room.rs`): its two switches are turned on only by `set_room_sharing` and
+  `set_room_tasks` from our window. Every stop of the person goes through `stop()` in `lib.rs`, which
+  turns tasks off; never stop control in a way that skips it. A room command starts the agent through
+  `Agent::start` only, never an action directly.
 - TypeScript is pinned to 6.0.x because typescript-eslint does not support 7 yet.
 - Run `npm run check`, `npm run build:e2e` and `npm run test:e2e` before opening a PR.

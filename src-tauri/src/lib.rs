@@ -6,6 +6,7 @@ mod agent;
 mod api;
 mod controller;
 mod input;
+mod room;
 mod screen;
 mod server;
 mod sign;
@@ -16,6 +17,7 @@ use account::{Account, AccountState, Keychain};
 use actions::Action;
 use agent::{Agent, AgentState, Order, ServerMind, Stage};
 use controller::{ControlState, Controller};
+use room::{Room, RoomState};
 use screen::{Capture, DisplayInfo, Frame};
 use server::{Ping, Settings};
 use sign::ScreenSign;
@@ -37,6 +39,7 @@ const CONTROL_CHANGED: &str = "control-changed";
 const ACCOUNT_CHANGED: &str = "account-changed";
 const AGENT_CHANGED: &str = "agent-changed";
 const UPDATE_CHANGED: &str = "update-changed";
+const ROOM_CHANGED: &str = "room-changed";
 /// Left by an update installed from the tray, so the new version starts there too.
 const START_IN_TRAY: &str = "start-in-tray";
 /// An older one is left over from an update that did not happen.
@@ -63,14 +66,14 @@ fn get_server_url(settings: State<'_, Settings>) -> String {
 fn set_server_url(
     settings: State<'_, Settings>,
     account: State<'_, Arc<Account>>,
-    controller: State<'_, Arc<Controller>>,
+    app: AppHandle,
     url: &str,
 ) -> Result<String, String> {
     let before = settings.server_url();
     let after = settings.set_server_url(url)?;
     // A sign-in belongs to one server.
     if after != before {
-        controller.stop();
+        leave_room(&app);
         account.sign_out();
     }
     Ok(after)
@@ -92,9 +95,9 @@ fn sign_in(
 }
 
 #[tauri::command(async)]
-fn sign_out(account: State<'_, Arc<Account>>, controller: State<'_, Arc<Controller>>) {
-    // The agent works in the name of who is signed in.
-    controller.stop();
+fn sign_out(app: AppHandle, account: State<'_, Arc<Account>>) {
+    // The agent and the room work in the name of who is signed in.
+    leave_room(&app);
     account.sign_out();
 }
 
@@ -128,6 +131,7 @@ fn get_control(controller: State<'_, Arc<Controller>>) -> ControlState {
 
 #[tauri::command(async)]
 fn set_control_allowed(
+    app: AppHandle,
     controller: State<'_, Arc<Controller>>,
     updater: State<'_, Arc<Updater>>,
     allowed: bool,
@@ -136,7 +140,7 @@ fn set_control_allowed(
         updater.note_use();
         controller.allow()
     } else {
-        controller.stop();
+        stop(&app);
         Ok(())
     }
 }
@@ -162,6 +166,52 @@ fn start_agent(
 ) -> Result<(), String> {
     updater.note_use();
     agent.start(&order)
+}
+
+// The device room (room.rs): the window turns its switches on and off. Nothing
+// else can turn them on.
+
+#[tauri::command]
+fn get_room(room: State<'_, Arc<Room>>) -> RoomState {
+    room.state()
+}
+
+/// A display shares it, or another display; none stops sharing.
+#[tauri::command(async)]
+fn set_room_sharing(
+    room: State<'_, Arc<Room>>,
+    account: State<'_, Arc<Account>>,
+    updater: State<'_, Arc<Updater>>,
+    display_id: Option<u32>,
+) -> Result<(), String> {
+    updater.note_use();
+    match display_id {
+        Some(_) if account.session().is_none() => Err("Sign in first.".to_owned()),
+        Some(display_id) => {
+            room.share(display_id);
+            Ok(())
+        }
+        None => {
+            room.unshare();
+            Ok(())
+        }
+    }
+}
+
+#[tauri::command(async)]
+fn set_room_tasks(room: State<'_, Arc<Room>>, on: bool) -> Result<(), String> {
+    room.allow_tasks(on)
+}
+
+#[tauri::command(async)]
+fn set_device_label(
+    settings: State<'_, Settings>,
+    room: State<'_, Arc<Room>>,
+    label: &str,
+) -> Result<String, String> {
+    let label = settings.set_device_label(label)?;
+    room.set_label(label.clone());
+    Ok(label)
 }
 
 // Updates: the window may only ask. The updater plugin's own commands are not
@@ -219,6 +269,31 @@ impl Stage for Desktop {
     }
 }
 
+/// Every stop of the person (keys, window, tray): control and the agent stop,
+/// and the room may not give another task until they turn tasks on again.
+fn stop(app: &AppHandle) {
+    app.state::<Arc<Controller>>().stop();
+    if let Some(room) = app.try_state::<Arc<Room>>() {
+        room.tasks_off();
+    }
+}
+
+/// As `stop`, and the screen is no longer shared.
+fn leave_room(app: &AppHandle) {
+    stop(app);
+    if let Some(room) = app.try_state::<Arc<Room>>() {
+        room.unshare();
+    }
+}
+
+/// The tray says whether control is on and whether the screen is shared.
+fn show_in_tray(app: &AppHandle) {
+    if let Some(tray) = app.state::<TrayCell>().0.get() {
+        let shared = app.try_state::<Arc<Room>>().is_some_and(|room| room.state().sharing);
+        tray.show(&app.state::<Arc<Controller>>().state(), shared);
+    }
+}
+
 fn bring_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -230,18 +305,18 @@ fn bring_window(app: &AppHandle) {
 /// The person opens the app (from the tray, or by starting it again): they
 /// want it back from the agent, which must not use our window.
 fn open_window(app: &AppHandle) {
-    let controller = app.state::<Arc<Controller>>();
-    if controller.state().agent {
-        controller.stop();
+    if app.state::<Arc<Controller>>().state().agent {
+        stop(app);
     }
     app.state::<Arc<Updater>>().to_tray(false);
     bring_window(app);
 }
 
-/// The window's X with a tray icon: control and the agent stop, and the app
-/// waits in the tray. Nothing acts while the window is closed.
+/// The window's X with a tray icon: control and the agent stop, sharing with
+/// the room ends, and the app waits in the tray. Nothing acts while the window
+/// is closed.
 fn close_to_tray(app: &AppHandle) {
-    app.state::<Arc<Controller>>().stop();
+    leave_room(app);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }
@@ -250,7 +325,7 @@ fn close_to_tray(app: &AppHandle) {
 
 /// Quit from the tray: as closing the window without a tray.
 fn quit(app: &AppHandle) {
-    app.state::<Arc<Controller>>().stop();
+    leave_room(app);
     match app.get_webview_window("main") {
         // Ends the app in `run`, after a downloaded update is installed.
         Some(window) => {
@@ -278,12 +353,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(Settings { file: app.path().app_config_dir()?.join("settings.json") });
 
     // No way to stop from the keyboard, no control.
-    let stop = app.global_shortcut().on_shortcut(STOP_SHORTCUT, |app, _, event| {
+    let stop_keys = app.global_shortcut().on_shortcut(STOP_SHORTCUT, |app, _, event| {
         if event.state == ShortcutState::Pressed {
-            app.state::<Arc<Controller>>().stop();
+            stop(app);
         }
     });
-    let driver = stop
+    let driver = stop_keys
         .map_err(|_| format!("Another program uses {STOP_SHORTCUT}, the keys that stop control."))
         .and_then(|()| input::load());
 
@@ -294,9 +369,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(ScreenSign::new(app.handle().clone())),
         STOP_SHORTCUT,
         Box::new(move |state| {
-            if let Some(tray) = handle.state::<TrayCell>().0.get() {
-                tray.show(state);
-            }
+            show_in_tray(&handle);
             if let Err(err) = handle.emit(CONTROL_CHANGED, state) {
                 eprintln!("The window was not told about a change: {err}");
             }
@@ -313,9 +386,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     );
     app.manage(Arc::clone(&account));
-    let server_url = app.state::<Settings>().server_url();
     let mind = ServerMind { account: Arc::clone(&account) };
-    std::thread::spawn(move || account.resume(&server_url));
 
     let handle = app.handle().clone();
     app.manage(Agent::new(
@@ -324,11 +395,44 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Box::new(Desktop(app.handle().clone())),
         Duration::from_millis(800),
         Box::new(move |state| {
+            if let Some(room) = handle.try_state::<Arc<Room>>() {
+                room.wake();
+            }
             if let Err(err) = handle.emit(AGENT_CHANGED, state) {
                 eprintln!("The window was not told about a change: {err}");
             }
         }),
     ));
+
+    let handle = app.handle().clone();
+    let room = Room::new(room::Parts {
+        device: app.state::<Settings>().device(),
+        version: app.package_info().version.to_string(),
+        controller: Arc::clone(&app.state::<Arc<Controller>>()),
+        worker: Box::new(Arc::clone(&app.state::<Arc<Agent>>())),
+        server: Box::new(room::Linked(Arc::clone(&app.state::<Arc<Account>>()))),
+        eyes: Box::new(room::Display),
+        every: room::EVERY,
+        on_change: Box::new(move |state| {
+            show_in_tray(&handle);
+            if let Err(err) = handle.emit(ROOM_CHANGED, state) {
+                eprintln!("The window was not told about a change: {err}");
+            }
+        }),
+    });
+    app.manage(Arc::clone(&room));
+    // Commands pushed on the live link; carrying one out can take a moment.
+    let device_id = room.state().device_id;
+    app.state::<Arc<Account>>().take_commands(
+        device_id,
+        Box::new(move |command| {
+            let room = Arc::clone(&room);
+            std::thread::spawn(move || room.take(command));
+        }),
+    );
+    // Only now, so the first link already listens for the room's commands.
+    let server_url = app.state::<Settings>().server_url();
+    std::thread::spawn(move || account.resume(&server_url));
 
     let handle = app.handle().clone();
     let agent = Arc::clone(&app.state::<Arc<Agent>>());
@@ -363,11 +467,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .on_navigation(is_our_page);
     let window = for_tests(window).build()?;
 
-    let handlers = tray::Handlers {
-        open: open_window,
-        stop: |app| app.state::<Arc<Controller>>().stop(),
-        quit,
-    };
+    let handlers = tray::Handlers { open: open_window, stop, quit };
     match Tray::build(app.handle(), STOP_SHORTCUT, handlers) {
         Ok(tray) => {
             let _ = app.state::<TrayCell>().0.set(tray);
@@ -430,6 +530,10 @@ pub fn run() {
             run_action,
             get_agent,
             start_agent,
+            get_room,
+            set_room_sharing,
+            set_room_tasks,
+            set_device_label,
             get_update,
             check_update,
             restart_to_update,
@@ -451,7 +555,7 @@ pub fn run() {
             // Without a tray, or on Quit. The sign has windows too, and they
             // would keep the app running, with no window to turn control off.
             if let WindowEvent::Destroyed = event {
-                app.state::<Arc<Controller>>().stop();
+                leave_room(app);
                 // A downloaded update installs now, without starting the app again.
                 app.state::<Arc<Updater>>().install_at_exit();
                 app.exit(0);
