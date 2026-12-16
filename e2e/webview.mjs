@@ -1,5 +1,6 @@
 // Starts the built app and runs JavaScript in its window, the way each
 // system's web view allows it: WebDriver on Linux, DevTools on Windows.
+import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -22,10 +23,11 @@ async function retry(work) {
 }
 
 /** Returns `run(body, ...args)` (an async function body; args as `args`), `screenshot` and `stop`. */
-export const openApp = () => (process.platform === 'win32' ? openWindows() : openLinux());
+export const openApp = (env = {}) =>
+  process.platform === 'win32' ? openWindows(env) : openLinux(env);
 
-async function openWindows() {
-  const child = spawn(APP, [], { stdio: 'ignore' });
+async function openWindows(env) {
+  const child = spawn(APP, [], { stdio: 'ignore', env: { ...process.env, ...env } });
   child.on('exit', (code) => console.info(`the app ended with code ${code}`));
   let browser;
   const stop = async () => {
@@ -48,6 +50,18 @@ async function openWindows() {
           [body, args],
         ),
       screenshot: () => page.screenshot(),
+      /** Asks the window to close, as its X button does, and says whether the app ended. */
+      close: async () => {
+        const code = `
+          Add-Type -Name W -Namespace U -MemberDefinition '
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+            [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);'
+          [U.W]::PostMessage([U.W]::FindWindow([NullString]::Value, 'LuckyPlans'), 0x10, 0, 0)`;
+        const asked = spawnSync('powershell', ['-NoProfile', '-Command', code]);
+        assert.equal(String(asked.stdout).trim(), 'True', String(asked.stderr));
+        await new Promise((done) => setTimeout(done, 5000));
+        return child.exitCode !== null;
+      },
       stop,
     };
   } catch (err) {
@@ -56,13 +70,13 @@ async function openWindows() {
   }
 }
 
-async function openLinux() {
+async function openLinux(env) {
   const base = 'http://127.0.0.1:4445';
   const driver = spawn('WebKitWebDriver', ['--port=4445'], {
     stdio: 'inherit',
     // Its own process group, so stopping it takes the app along.
     detached: true,
-    env: { ...process.env, TAURI_WEBVIEW_AUTOMATION: 'true' },
+    env: { ...process.env, TAURI_WEBVIEW_AUTOMATION: 'true', ...env },
   });
   const ask = async (method, path, body) => {
     const response = await fetch(base + path, {
@@ -94,6 +108,13 @@ async function openLinux() {
   });
   return {
     run,
+    /** Asks the window to close, as its X button does, and says whether the app ended. */
+    close: async () => {
+      const closer = resolve('e2e/close-window.py');
+      spawnSync('/usr/bin/python3', [closer, 'LuckyPlans'], { stdio: 'inherit' });
+      await new Promise((done) => setTimeout(done, 3000));
+      return spawnSync('pgrep', ['-f', `^${APP}`]).status === 1;
+    },
     screenshot: async () => Buffer.from(await ask('GET', `${session}/screenshot`), 'base64'),
     stop: async () => {
       await ask('DELETE', session).catch(() => undefined);

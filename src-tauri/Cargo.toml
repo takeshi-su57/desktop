@@ -37,6 +37,9 @@ xcap = "0.10.1"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+
 [dev-dependencies]
 tempfile = "3"
 

@@ -13,6 +13,7 @@ libwebkit2gtk-4.1-dev
 libxcb-randr0-dev
 libxcb1-dev
 pkg-config
+python3-xlib
 webkit2gtk-driver
 xauth
 xvfb
