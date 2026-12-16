@@ -96,6 +96,12 @@ test(
       'Hello from the room',
     );
     await eventually('the end published', () => room.shares.at(-1).agent.by === 'Grace');
+    // The agent's conversation is this computer's own.
+    assert.ok(server.agentDevices.length > 0);
+    assert.ok(
+      server.agentDevices.every((device) => device === first.deviceId),
+      String(server.agentDevices),
+    );
 
     // The room may stop a run; tasks are then off until the person says otherwise.
     think = () => undefined;

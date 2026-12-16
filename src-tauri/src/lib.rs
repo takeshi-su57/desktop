@@ -386,7 +386,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     );
     app.manage(Arc::clone(&account));
-    let mind = ServerMind { account: Arc::clone(&account) };
+    let device_id = app.state::<Settings>().device().0;
+    let mind = ServerMind { account: Arc::clone(&account), device_id };
 
     let handle = app.handle().clone();
     app.manage(Agent::new(

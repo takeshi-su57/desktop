@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::{
     io::ErrorKind,
     net::{TcpStream, ToSocketAddrs},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 use tungstenite::{
@@ -125,10 +126,50 @@ pub struct Turn {
 const ASK_AGENT: &str = "mutation DesktopAgentStep($input: AskRoleChatInput!) {
   askRoleChat(input: $input) { id status problem messages { id reply } }
 }";
-const READ_AGENT: &str = "query DesktopAgent {
+const READ_AGENT: &str = "query DesktopAgent($deviceId: String) {
+  roleChat(kind: \"desktop\", deviceId: $deviceId) { id status problem messages { id reply } }
+}";
+const RESET_AGENT: &str = "mutation DesktopAgentReset($deviceId: String) { resetRoleChat(kind: \"desktop\", deviceId: $deviceId) }";
+// For a server from before conversations per computer.
+const READ_AGENT_BEFORE: &str = "query DesktopAgent {
   roleChat(kind: \"desktop\") { id status problem messages { id reply } }
 }";
-const RESET_AGENT: &str = "mutation DesktopAgentReset { resetRoleChat(kind: \"desktop\") }";
+const RESET_AGENT_BEFORE: &str = "mutation DesktopAgentReset { resetRoleChat(kind: \"desktop\") }";
+
+/// Servers found to be from before conversations per computer, until the app restarts.
+static WITHOUT_DEVICE_IDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// What a server from before conversations per computer says about a device id.
+fn no_device_ids(message: &str) -> bool {
+    message.contains("deviceId")
+        && (message.starts_with("Unknown argument") || message.contains("is not defined by type"))
+}
+
+fn knows_device_ids(server_url: &str) -> bool {
+    WITHOUT_DEVICE_IDS.lock().map_or(true, |old| !old.iter().any(|url| url == server_url))
+}
+
+/// Asks with this computer's id, so it has its own conversation; a server
+/// from before that is asked as before, by the person alone.
+fn agent_call_for<T: serde::de::DeserializeOwned>(
+    server_url: &str,
+    access_token: &str,
+    field: &str,
+    with_id: (&str, &Value),
+    without_id: (&str, &Value),
+) -> Result<T, AgentError> {
+    if knows_device_ids(server_url) {
+        match agent_call(server_url, access_token, (with_id.0, field), with_id.1) {
+            Err(AgentError::Refused(message)) if no_device_ids(&message) => {
+                if let Ok(mut old) = WITHOUT_DEVICE_IDS.lock() {
+                    old.push(server_url.to_owned());
+                }
+            }
+            other => return other,
+        }
+    }
+    agent_call(server_url, access_token, (without_id.0, field), without_id.1)
+}
 
 /// Why the agent's server part did not do what was asked.
 #[derive(Debug)]
@@ -173,24 +214,50 @@ fn agent_call<T: serde::de::DeserializeOwned>(
 pub fn ask_agent(
     server_url: &str,
     access_token: &str,
+    device_id: &str,
     text: &str,
     capture: &str,
 ) -> Result<Conversation, AgentError> {
     let input = json!({ "kind": "desktop", "text": text, "screenshots": [capture] });
-    agent_call(server_url, access_token, (ASK_AGENT, "askRoleChat"), &json!({ "input": input }))
+    let mut with_id = input.clone();
+    with_id["deviceId"] = device_id.into();
+    agent_call_for(
+        server_url,
+        access_token,
+        "askRoleChat",
+        (ASK_AGENT, &json!({ "input": with_id })),
+        (ASK_AGENT, &json!({ "input": input })),
+    )
 }
 
 /// None when there is no open conversation.
 pub fn read_agent(
     server_url: &str,
     access_token: &str,
+    device_id: &str,
 ) -> Result<Option<Conversation>, AgentError> {
-    agent_call(server_url, access_token, (READ_AGENT, "roleChat"), &json!({}))
+    agent_call_for(
+        server_url,
+        access_token,
+        "roleChat",
+        (READ_AGENT, &json!({ "deviceId": device_id })),
+        (READ_AGENT_BEFORE, &json!({})),
+    )
 }
 
 /// Puts the conversation away: the next step starts another.
-pub fn reset_agent(server_url: &str, access_token: &str) -> Result<bool, AgentError> {
-    agent_call(server_url, access_token, (RESET_AGENT, "resetRoleChat"), &json!({}))
+pub fn reset_agent(
+    server_url: &str,
+    access_token: &str,
+    device_id: &str,
+) -> Result<bool, AgentError> {
+    agent_call_for(
+        server_url,
+        access_token,
+        "resetRoleChat",
+        (RESET_AGENT, &json!({ "deviceId": device_id })),
+        (RESET_AGENT_BEFORE, &json!({})),
+    )
 }
 
 // The device room (room.rs, and docs/device-room.md in the server's repository).
@@ -482,4 +549,20 @@ fn connect(server_url: &str) -> Result<Socket, String> {
         .map_err(|err| unreachable(err.to_string()))?;
     patience(POLL)?;
     Ok(socket)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_without_device_ids_is_known_by_its_words() {
+        // graphql-js, for an argument and for an input field it does not have.
+        assert!(no_device_ids("Unknown argument \"deviceId\" on field \"Query.roleChat\"."));
+        assert!(no_device_ids(
+            "Variable \"$input\" got invalid value { kind: \"desktop\", deviceId: \"a\" }; Field \"deviceId\" is not defined by type \"AskRoleChatInput\"."
+        ));
+        assert!(!no_device_ids("deviceId is 1 to 64 letters, digits and dashes"));
+        assert!(!no_device_ids("Unknown argument \"kind\" on field \"Query.roleChat\"."));
+    }
 }

@@ -137,6 +137,11 @@ A new action is added in `actions.rs` first, then in `controller.rs` and
 4. On `done`, `ask`, a stop or a problem, control goes off and the window comes back.
    You can answer in the same conversation, or start a new task.
 
+Each computer has its own conversation: the app sends its device id (the one it shares
+with the room) with every question. A server from before conversations per computer
+refuses that id; the app then asks it as before, one conversation per person, until it
+restarts.
+
 Its prompt, model and limits are in the server's repository (`docs/desktop-agent.md`).
 The server and its research nodes need the release that has the desktop agent; until
 then the app says so. `e2e/agent.test.mjs` runs all of it with a stand-in for the model.
