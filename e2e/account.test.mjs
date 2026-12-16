@@ -1,77 +1,10 @@
-// Signs in to a small stand-in server through the window, and checks what the
+// Signs in to the stand-in server through the window, and checks what the
 // app keeps for its next start. It leaves nobody signed in.
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { WebSocketServer } from 'ws';
+import { eventually, standIn } from './server.mjs';
 import { openApp } from './webview.mjs';
-
-/** Accepts ada@example.com with "right", and counts open live links. */
-async function standIn() {
-  const server = createServer(async (request, response) => {
-    if (request.method !== 'POST') return void response.writeHead(404).end();
-    let body = '';
-    for await (const part of request) body += part;
-    const { email, password } = JSON.parse(body).variables;
-    const right = email === 'ada@example.com' && password === 'right';
-    const signInWithPassword = {
-      status: 'Active',
-      accessToken: 'secret-token',
-      displayName: 'Ada',
-    };
-    response.setHeader('content-type', 'application/json');
-    response.end(
-      JSON.stringify(
-        right
-          ? { data: { signInWithPassword } }
-          : { data: null, errors: [{ message: 'Unauthorized' }] },
-      ),
-    );
-  });
-  const sockets = new WebSocketServer({
-    server,
-    path: '/graphql',
-    handleProtocols: () => 'graphql-transport-ws',
-  });
-  sockets.on('connection', (socket) => {
-    let timer;
-    socket.on('close', () => clearInterval(timer));
-    socket.on('message', (data) => {
-      const message = JSON.parse(data);
-      const send = (reply) => socket.send(JSON.stringify(reply));
-      if (message.type === 'connection_init') {
-        socket.allowed = message.payload.authorization === 'Bearer secret-token';
-        send({ type: 'connection_ack' });
-      } else if (message.type === 'subscribe') {
-        const payload = socket.allowed
-          ? { data: { extensionStatus: { version: '9.9.9', runState: 'Running' } } }
-          : { errors: [{ message: 'Unauthorized' }] };
-        const next = () => send({ id: message.id, type: 'next', payload });
-        next();
-        timer = setInterval(next, 500);
-      }
-    });
-  });
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  return {
-    url: `http://127.0.0.1:${server.address().port}`,
-    links: () => [...sockets.clients].filter((socket) => socket.allowed).length,
-    stop: () => {
-      for (const socket of sockets.clients) socket.terminate();
-      server.close();
-      server.closeAllConnections();
-    },
-  };
-}
-
-async function eventually(what, check) {
-  for (let i = 0; i < 100; i++) {
-    if (await check()) return;
-    await new Promise((done) => setTimeout(done, 100));
-  }
-  assert.fail(`never happened: ${what}`);
-}
 
 const call = (app, command, args = {}) =>
   app.run('return window.__TAURI_INTERNALS__.invoke(args[0], args[1])', command, args);

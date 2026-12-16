@@ -1,5 +1,6 @@
 <!doctype html>
-<!-- The "control is on" sign (src-tauri/src/sign.rs). No script: the window's size decides. -->
+<!-- The "control is on" sign (src-tauri/src/sign.rs). No script: the window's size decides
+     the shape, and #agent in its address says who acts. -->
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
@@ -29,6 +30,10 @@
           sans-serif;
         white-space: nowrap;
       }
+      #agent:not(:target),
+      #agent:target + p {
+        display: none;
+      }
       /* Over a whole display: a frame, with the label hanging from its top. */
       @media (min-height: 200px) {
         body {
@@ -46,6 +51,7 @@
     </style>
   </head>
   <body>
+    <p id="agent">LuckyPlans agent at work · Ctrl+Shift+F12 stops it</p>
     <p>LuckyPlans can use this computer · Ctrl+Shift+F12 stops it</p>
   </body>
 </html>

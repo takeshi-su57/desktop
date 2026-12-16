@@ -85,6 +85,19 @@ impl Action {
         }
     }
 
+    /// Where it happens, in pixels of the capture. Typing and keys go to
+    /// whatever has the focus.
+    pub fn point(&self) -> Option<(u32, u32)> {
+        match self {
+            Self::Move { x, y, .. }
+            | Self::Click { x, y, .. }
+            | Self::DoubleClick { x, y, .. }
+            | Self::RightClick { x, y, .. }
+            | Self::Scroll { x, y, .. } => Some((*x, *y)),
+            Self::Type { .. } | Self::Press { .. } => None,
+        }
+    }
+
     /// The action in words for the activity list. Typed text is never repeated.
     pub fn describe(&self) -> String {
         match self {

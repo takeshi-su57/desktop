@@ -2,6 +2,7 @@
 
 mod account;
 mod actions;
+mod agent;
 mod api;
 mod controller;
 mod input;
@@ -11,11 +12,12 @@ mod sign;
 
 use account::{Account, AccountState, Keychain};
 use actions::Action;
+use agent::{Agent, AgentState, Order, ServerMind, Stage};
 use controller::{ControlState, Controller};
-use screen::{Capture, DisplayInfo};
+use screen::{Capture, DisplayInfo, Frame};
 use server::{Ping, Settings};
 use sign::ScreenSign;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use tauri::{
     AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
@@ -24,6 +26,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 const STOP_SHORTCUT: &str = "Ctrl+Shift+F12";
 const CONTROL_CHANGED: &str = "control-changed";
 const ACCOUNT_CHANGED: &str = "account-changed";
+const AGENT_CHANGED: &str = "agent-changed";
 
 // Everything the window may ask, and nothing else. `(async)` keeps slow ones
 // (a capture, a long text) off the window's thread.
@@ -42,12 +45,14 @@ fn get_server_url(settings: State<'_, Settings>) -> String {
 fn set_server_url(
     settings: State<'_, Settings>,
     account: State<'_, Arc<Account>>,
+    controller: State<'_, Arc<Controller>>,
     url: &str,
 ) -> Result<String, String> {
     let before = settings.server_url();
     let after = settings.set_server_url(url)?;
     // A sign-in belongs to one server.
     if after != before {
+        controller.stop();
         account.sign_out();
     }
     Ok(after)
@@ -69,7 +74,9 @@ fn sign_in(
 }
 
 #[tauri::command(async)]
-fn sign_out(account: State<'_, Arc<Account>>) {
+fn sign_out(account: State<'_, Arc<Account>>, controller: State<'_, Arc<Controller>>) {
+    // The agent works in the name of who is signed in.
+    controller.stop();
     account.sign_out();
 }
 
@@ -85,6 +92,10 @@ fn list_displays() -> Result<Vec<DisplayInfo>, String> {
 
 #[tauri::command(async)]
 fn capture(controller: State<'_, Arc<Controller>>, display_id: u32) -> Result<Capture, String> {
+    // It would take the agent's capture away.
+    if controller.state().agent {
+        return Err("The agent is using the computer: stop it first.".to_owned());
+    }
     // First, so a display that came since has the sign before anything is done there.
     controller.renew_sign();
     let (capture, frame) = screen::capture(display_id)?;
@@ -116,6 +127,43 @@ fn run_action(
     action: serde_json::Value,
 ) -> Result<(), String> {
     controller.run(&Action::parse(action)?)
+}
+
+#[tauri::command]
+fn get_agent(agent: State<'_, Arc<Agent>>) -> AgentState {
+    agent.state()
+}
+
+#[tauri::command(async)]
+fn start_agent(agent: State<'_, Arc<Agent>>, order: Order) -> Result<(), String> {
+    agent.start(&order)
+}
+
+/// The screen, without our own window while the agent works on it.
+struct Desktop(AppHandle);
+
+impl Stage for Desktop {
+    fn clear(&self) {
+        if let Some(window) = self.0.get_webview_window("main") {
+            let _ = window.hide();
+        }
+    }
+
+    fn restore(&self) {
+        bring_window(&self.0);
+    }
+
+    fn look(&self, display_id: u32) -> Result<(Capture, Frame), String> {
+        screen::capture(display_id)
+    }
+}
+
+fn bring_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
 }
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -154,7 +202,21 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     );
     app.manage(Arc::clone(&account));
     let server_url = app.state::<Settings>().server_url();
+    let mind = ServerMind { account: Arc::clone(&account) };
     std::thread::spawn(move || account.resume(&server_url));
+
+    let handle = app.handle().clone();
+    app.manage(Agent::new(
+        Arc::clone(&app.state::<Arc<Controller>>()),
+        Box::new(mind),
+        Box::new(Desktop(app.handle().clone())),
+        Duration::from_millis(800),
+        Box::new(move |state| {
+            if let Err(err) = handle.emit(AGENT_CHANGED, state) {
+                eprintln!("The window was not told about a change: {err}");
+            }
+        }),
+    ));
 
     // Made here, after the state its page asks for.
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
@@ -195,10 +257,12 @@ pub fn run() {
     tauri::Builder::default()
         // First: a second copy would fight over the mouse and the stop keys.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
+            // Whoever opens the app wants it back from the agent, which must not use our window.
+            let controller = app.state::<Arc<Controller>>();
+            if controller.state().agent {
+                controller.stop();
             }
+            bring_window(app);
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(setup)
@@ -214,7 +278,9 @@ pub fn run() {
             capture,
             get_control,
             set_control_allowed,
-            run_action
+            run_action,
+            get_agent,
+            start_agent
         ])
         .build(tauri::generate_context!())
         .expect("the app could not start")

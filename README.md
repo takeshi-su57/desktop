@@ -13,12 +13,14 @@ Today it can:
   <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F12</kbd> stops it from anywhere),
 - show a sign on every display while control is on: an amber frame and a label
   with the stop keys,
+- work on a task: the **agent** looks at the screen, decides the next clicks and keys,
+  and goes on until it is done or needs you,
 - sign in with a LuckyPlans account and keep a live link to the server while
   signed in: it reconnects by itself, and shows the server's version.
 
-No agent drives it yet. The link only receives the server's status: captures
-stay on the computer, the server cannot ask for an action, and you try the
-actions by hand in the window.
+The agent's model runs on the LuckyPlans server, for its admins. Captures leave
+the computer only while it works, and only after you agreed. You can also try
+the actions by hand in the window.
 
 Works on Windows 10/11 and on Linux with X11 (not Wayland).
 
@@ -68,13 +70,14 @@ src-tauri/            the core (Rust)
   src/
     lib.rs            window, stop keys, the calls the window can make
     controller.rs     the gate every action passes (see SECURITY.md)
+    agent.rs          the agent: capture, ask, act, until the task is done
     sign.rs           the "control is on" sign; its page is sign.html
     actions.rs        the actions, their checks and wording
     screen.rs         eyes: displays, captures, capture pixel -> screen pixel
     input.rs          hands: the only file that uses the input library
     server.rs         server address and reachability
     account.rs        who is signed in, the saved session, keeping the link open
-    api.rs            sign-in and the link itself (GraphQL over HTTP and WebSocket)
+    api.rs            sign-in, the agent's questions and the link (GraphQL)
   capabilities/       what Tauri itself lets the window do
   tauri.conf.json     app, security and installer settings
 src/                  the window (React); api.ts has every call to the core
@@ -92,6 +95,22 @@ e2e/                  tests on a real screen, and of signing in
 
 A new action is added in `actions.rs` first, then in `controller.rs` and
 `src/api.ts`, with a case in the Rust tests and in `e2e/`.
+
+## How the agent works
+
+1. You write a task, tick the box that lets captures go to the server, and press
+   **Start**. The window hides, and the sign says that the agent is at work.
+2. Every step, the app captures the display and sends it with the task and the result
+   of the last actions (`askRoleChat`, kind `desktop`). It reads `roleChat` every
+   second until the answer is there.
+3. The answer is one JSON object: up to 5 actions, or `done`, or `ask`. The app checks
+   that the screen still looks the same, and runs the actions through the controller.
+4. On `done`, `ask`, a stop or a problem, control goes off and the window comes back.
+   You can answer in the same conversation, or start a new task.
+
+Its prompt, model and limits are in the server's repository (`docs/desktop-agent.md`).
+The server and its research nodes need the release that has the desktop agent; until
+then the app says so. `e2e/agent.test.mjs` runs all of it with a stand-in for the model.
 
 ## Signing in and the server link
 

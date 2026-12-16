@@ -1,6 +1,6 @@
-//! The gate in front of the mouse and keyboard. Whoever asks (the window today,
-//! an agent later) goes through `run`, and every check is made here, right
-//! before the action. See SECURITY.md.
+//! The gate in front of the mouse and keyboard. Whoever asks (the person in the
+//! window, or the agent) goes through `perform`, and every check is made here,
+//! right before the action. See SECURITY.md.
 
 use crate::{
     actions::{Action, Direction, Keys, looks_like_secret},
@@ -25,7 +25,28 @@ const MAX_CAPTURE_AGE: Duration = Duration::from_secs(120);
 const MAX_ACTIVITY: usize = 50;
 
 const OFF: &str = "Computer control is off.";
+const AGENT_AT_WORK: &str = "The agent is using the computer: stop it first.";
 const MINUTE: Duration = Duration::from_secs(60);
+
+/// Proof that the person gave control to the agent. It ends with the next stop:
+/// control allowed again later does not bring it back.
+#[derive(Clone, Copy, Debug)]
+pub struct Grant(u64);
+
+#[derive(Clone, Copy)]
+enum Who {
+    Person,
+    Agent(Grant),
+}
+
+#[derive(Default)]
+struct Switch {
+    /// How often control was stopped, so a stop is never lost to a switching
+    /// on that is still under way.
+    stops: u64,
+    /// Control, while it is on, belongs to the agent.
+    agent: bool,
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Activity {
@@ -40,6 +61,8 @@ pub struct Activity {
 #[serde(rename_all = "camelCase")]
 pub struct ControlState {
     pub allowed: bool,
+    /// Whether the agent has control, and not the person in the window.
+    pub agent: bool,
     /// Keys that stop control from anywhere.
     pub stop_shortcut: &'static str,
     /// Why this computer cannot be controlled, if so.
@@ -61,9 +84,8 @@ type OnChange = Box<dyn Fn(&ControlState) + Send + Sync>;
 pub struct Controller {
     /// Read between single keys too, so Stop also ends a long text half way.
     allowed: AtomicBool,
-    /// How often control was stopped, so a stop is never lost to a switching
-    /// on that is still under way. Held only for a moment.
-    stops: Mutex<u64>,
+    /// Held only for a moment.
+    switch: Mutex<Switch>,
     sign: Arc<dyn Sign>,
     /// Held while the sign goes up or down. Never wait for it on the window's
     /// thread, which the sign needs.
@@ -89,7 +111,7 @@ impl Controller {
     ) -> Arc<Self> {
         Arc::new(Self {
             allowed: AtomicBool::new(false),
-            stops: Mutex::default(),
+            switch: Mutex::default(),
             sign,
             sign_turn: Mutex::default(),
             unavailable: driver.as_ref().err().cloned(),
@@ -101,8 +123,10 @@ impl Controller {
     }
 
     pub fn state(&self) -> ControlState {
+        let allowed = self.allowed.load(Ordering::SeqCst);
         ControlState {
-            allowed: self.allowed.load(Ordering::SeqCst),
+            allowed,
+            agent: allowed && lock(&self.switch).agent,
             stop_shortcut: self.stop_shortcut,
             unavailable: self.unavailable.clone(),
             activity: lock(&self.memory).activity.iter().cloned().collect(),
@@ -112,36 +136,63 @@ impl Controller {
     /// The person's switch on. Off at every start and never saved. Control is
     /// on only once the sign is on the screen, so this takes a moment.
     pub fn allow(self: &Arc<Self>) -> Result<(), String> {
+        self.switch_on(false).map(|_| ())
+    }
+
+    /// The same for the agent, with a task the person just gave it.
+    pub fn allow_agent(self: &Arc<Self>) -> Result<Grant, String> {
+        self.switch_on(true)
+    }
+
+    /// Whether the agent still has the control it was given.
+    pub fn holds(&self, grant: Grant) -> bool {
+        self.check_allowed(Who::Agent(grant)).is_ok()
+    }
+
+    /// The agent is finished. Control the person has since given is not touched.
+    pub fn release(self: &Arc<Self>, grant: Grant) {
+        if self.holds(grant) {
+            self.stop();
+        }
+    }
+
+    fn switch_on(self: &Arc<Self>, agent: bool) -> Result<Grant, String> {
         if let Some(reason) = &self.unavailable {
             return Err(reason.clone());
         }
-        let stops = *lock(&self.stops);
+        let stops = lock(&self.switch).stops;
         let _turn = lock(&self.sign_turn);
-        if self.allowed.load(Ordering::SeqCst) {
-            return Ok(());
+        let state = self.state();
+        if state.agent {
+            return Err(AGENT_AT_WORK.to_owned());
         }
-        self.sign.show().map_err(|reason| {
+        if state.allowed && !agent {
+            return Ok(Grant(stops));
+        }
+        self.sign.show(agent).map_err(|reason| {
             format!("Control stays off, because its sign cannot be shown: {reason}.")
         })?;
         {
-            let now = lock(&self.stops);
-            if *now != stops {
+            let mut now = lock(&self.switch);
+            if now.stops != stops {
                 drop(now);
                 self.sign.hide();
                 return Err("Control was stopped.".to_owned());
             }
+            now.agent = agent;
             self.allowed.store(true, Ordering::SeqCst);
         }
-        self.record("control allowed".to_owned(), None);
-        Ok(())
+        let whom = if agent { "control given to the agent" } else { "control allowed" };
+        self.record(whom.to_owned(), None);
+        Ok(Grant(stops))
     }
 
     /// The switch off, at once: a running action sees the change and ends. The
     /// sign goes a moment later.
     pub fn stop(self: &Arc<Self>) {
         let was_allowed = {
-            let mut stops = lock(&self.stops);
-            *stops += 1;
+            let mut switch = lock(&self.switch);
+            switch.stops += 1;
             self.allowed.swap(false, Ordering::SeqCst)
         };
         if !was_allowed {
@@ -161,7 +212,8 @@ impl Controller {
     /// where that fails, control stops.
     pub fn renew_sign(self: &Arc<Self>) {
         let turn = lock(&self.sign_turn);
-        if self.allowed.load(Ordering::SeqCst) && self.sign.show().is_err() {
+        let state = self.state();
+        if state.allowed && self.sign.show(state.agent).is_err() {
             drop(turn);
             self.stop();
         }
@@ -172,19 +224,36 @@ impl Controller {
         lock(&self.memory).latest = Some(frame);
     }
 
-    /// Checks and performs one action. Errors are fit to show.
+    /// Checks and performs one action of the person. Errors are fit to show.
     pub fn run(&self, action: &Action) -> Result<(), String> {
-        let result = self.perform(action);
+        let result = self.perform(Who::Person, action);
         self.record(action.describe(), result.as_ref().err().cloned());
         result
     }
 
-    fn check_allowed(&self) -> Result<(), String> {
-        if self.allowed.load(Ordering::SeqCst) { Ok(()) } else { Err(OFF.to_owned()) }
+    /// The same for the agent.
+    pub fn run_for(&self, grant: Grant, action: &Action) -> Result<(), String> {
+        let result = self.perform(Who::Agent(grant), action);
+        self.record(format!("agent: {}", action.describe()), result.as_ref().err().cloned());
+        result
     }
 
-    fn perform(&self, action: &Action) -> Result<(), String> {
-        self.check_allowed()?;
+    fn check_allowed(&self, who: Who) -> Result<(), String> {
+        if !self.allowed.load(Ordering::SeqCst) {
+            return Err(OFF.to_owned());
+        }
+        let switch = lock(&self.switch);
+        match who {
+            Who::Person if switch.agent => Err(AGENT_AT_WORK.to_owned()),
+            Who::Agent(Grant(stops)) if !switch.agent || switch.stops != stops => {
+                Err(OFF.to_owned())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn perform(&self, who: Who, action: &Action) -> Result<(), String> {
+        self.check_allowed(who)?;
         let mut driver = lock(&self.driver);
         let driver = driver.as_mut().map_err(|reason| reason.clone())?;
         let frame = self.check_capture(action)?;
@@ -205,7 +274,7 @@ impl Controller {
                 }
                 self.count()?;
                 for char in text.chars() {
-                    self.check_allowed()?;
+                    self.check_allowed(who)?;
                     driver.type_char(char)?;
                 }
                 Ok(())
@@ -213,7 +282,7 @@ impl Controller {
             Action::Press { keys, .. } => {
                 let keys = Keys::parse(keys)?;
                 self.count()?;
-                self.check_allowed()?;
+                self.check_allowed(who)?;
                 driver.press(&keys)
             }
             Action::Move { x, y, .. }
@@ -223,7 +292,7 @@ impl Controller {
             | Action::Scroll { x, y, .. } => {
                 let (x, y) = point(*x, *y)?;
                 self.count()?;
-                self.check_allowed()?;
+                self.check_allowed(who)?;
                 driver.move_to(x, y)?;
                 match action {
                     Action::Click { .. } => driver.click(MouseButton::Left),
@@ -344,7 +413,7 @@ mod tests {
     }
 
     impl Sign for FakeSign {
-        fn show(&self) -> Result<(), String> {
+        fn show(&self, _agent: bool) -> Result<(), String> {
             if let Some(slow) = &self.slow {
                 let (tell, wait) = &*lock(slow);
                 tell.send(()).unwrap();
@@ -377,6 +446,7 @@ mod tests {
             width: 100,
             height: 50,
             screen: Area { x: 1000, y: 0, width: 200, height: 100 },
+            picture: Arc::default(),
         }
     }
 
@@ -459,6 +529,28 @@ mod tests {
             assert_eq!(typing.join().unwrap(), Err(OFF.into()));
         });
         assert_eq!(*lock(&fake.done), ["type h"]);
+    }
+
+    #[test]
+    fn a_stop_ends_the_agents_control_for_good() {
+        let fake = Fake::default();
+        let controller = controller(&fake);
+        controller.saw(frame("a"));
+        controller.allow().unwrap();
+        // The agent takes over from the person, who then only can stop it.
+        let grant = controller.allow_agent().unwrap();
+        assert_eq!(controller.run(&click("a", 10)), Err(AGENT_AT_WORK.into()));
+        assert_eq!(controller.allow(), Err(AGENT_AT_WORK.into()));
+        controller.run_for(grant, &click("a", 10)).unwrap();
+
+        controller.stop();
+        controller.allow().unwrap();
+        assert!(!controller.holds(grant));
+        assert_eq!(controller.run_for(grant, &click("a", 10)), Err(OFF.into()));
+        // The agent ending late leaves the person's control alone.
+        controller.release(grant);
+        assert!(controller.state().allowed);
+        assert_eq!(lock(&fake.done).len(), 2);
     }
 
     #[test]
