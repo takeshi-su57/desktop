@@ -63,11 +63,14 @@ export function AgentCard({
         <div className="space-y-2">
           <p>
             <span className="font-medium">Task:</span> {agent.task}
+            {agent.from === null ? null : (
+              <span className="text-neutral-500"> · from {agent.from} in the device room</span>
+            )}
           </p>
           <ol aria-label="Steps" className="max-h-64 space-y-2 overflow-y-auto">
             {agent.steps.map((step, index) => (
               <li key={index}>
-                {step.person ? <span className="font-medium">You: </span> : null}
+                {step.person ? <span className="font-medium">{step.from ?? 'You'}: </span> : null}
                 {step.said}
                 {step.actions.map((action, at) => (
                   <div key={at} className="pl-4 text-neutral-500">

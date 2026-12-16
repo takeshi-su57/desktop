@@ -59,10 +59,14 @@ export interface AccountState {
 export interface AgentState {
   running: boolean;
   task: string | null;
+  /** The admin who gave the task in the device room; null when it was typed here. */
+  from: string | null;
   /** Oldest first. */
   steps: {
     /** The person's words, and not the agent's. */
     person: boolean;
+    /** For the person's words: the admin who wrote them in the device room. */
+    from: string | null;
     said: string;
     actions: { text: string; error: string | null }[];
   }[];
@@ -78,6 +82,24 @@ export interface AgentOrder {
   shareCaptures: boolean;
   /** An answer or addition to the task before, and not a new task. */
   followUp: boolean;
+}
+
+/** The device room (src-tauri/src/room.rs). Its switches are turned on here only. */
+export interface RoomState {
+  deviceId: string;
+  /** What the room calls this computer. */
+  label: string;
+  /** The display is visible to the server's admins. */
+  sharing: boolean;
+  /** Admins may give the agent a task. Off again after any stop. */
+  tasks: boolean;
+  displayId: number | null;
+  /** Milliseconds since 1970. */
+  publishedAt: number | null;
+  /** Why sharing does not work right now, or why it stopped. */
+  problem: string | null;
+  /** What the room asked, newest first. */
+  log: { at: number; text: string; error: string | null }[];
 }
 
 /** Updates, decided and installed by the core (src-tauri/src/update.rs). */
@@ -105,6 +127,7 @@ interface Events {
   'account-changed': AccountState;
   'agent-changed': AgentState;
   'update-changed': UpdateState;
+  'room-changed': RoomState;
 }
 
 /** Calls back on every event; returns the unsubscribe. */
@@ -157,6 +180,12 @@ export const desktop = {
   /** Answers once the agent has control; the rest comes through onAgent. */
   startAgent: (order: AgentOrder) => invoke<null>('start_agent', { order }),
   onAgent: (listener: (state: AgentState) => void) => on('agent-changed', listener),
+  getRoom: () => invoke<RoomState>('get_room'),
+  /** A display shares it (or moves sharing there); null stops sharing. */
+  setRoomSharing: (displayId: number | null) => invoke<null>('set_room_sharing', { displayId }),
+  setRoomTasks: (on: boolean) => invoke<null>('set_room_tasks', { on }),
+  setDeviceLabel: (label: string) => invoke<string>('set_device_label', { label }),
+  onRoom: (listener: (state: RoomState) => void) => on('room-changed', listener),
   getUpdate: () => invoke<UpdateState>('get_update'),
   checkUpdate: () => invoke<UpdateState>('check_update'),
   /** On Windows the app ends, and the new version starts. */

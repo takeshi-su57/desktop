@@ -26,14 +26,16 @@ pub struct Tray {
     stop: MenuItem<Wry>,
 }
 
-/// The tooltip for this state of control.
-pub fn tooltip(state: &ControlState) -> String {
+/// The tooltip for this state of control, and whether the screen is shared
+/// with the device room.
+pub fn tooltip(state: &ControlState, shared: bool) -> String {
     let doing = match (state.allowed, state.agent) {
         (true, true) => " · the agent is at work",
         (true, false) => " · control is on",
         _ => "",
     };
-    format!("LuckyPlans{doing}")
+    let shared = if shared { " · the screen is shared with the room" } else { "" };
+    format!("LuckyPlans{doing}{shared}")
 }
 
 impl Tray {
@@ -80,10 +82,10 @@ impl Tray {
         Ok(Self { icon: builder.build(app)?, stop })
     }
 
-    /// Shows the state of control. Never waits for the window's thread.
-    pub fn show(&self, state: &ControlState) {
+    /// Shows the state of control and of sharing. Never waits for the window's thread.
+    pub fn show(&self, state: &ControlState, shared: bool) {
         let (icon, stop) = (self.icon.clone(), self.stop.clone());
-        let (text, allowed) = (tooltip(state), state.allowed);
+        let (text, allowed) = (tooltip(state, shared), state.allowed);
         let _ = self.icon.app_handle().run_on_main_thread(move || {
             let _ = icon.set_tooltip(Some(text));
             let _ = stop.set_enabled(allowed);
@@ -107,8 +109,12 @@ mod tests {
 
     #[test]
     fn says_when_control_is_on() {
-        assert_eq!(tooltip(&state(false, false)), "LuckyPlans");
-        assert_eq!(tooltip(&state(true, false)), "LuckyPlans · control is on");
-        assert_eq!(tooltip(&state(true, true)), "LuckyPlans · the agent is at work");
+        assert_eq!(tooltip(&state(false, false), false), "LuckyPlans");
+        assert_eq!(tooltip(&state(true, false), false), "LuckyPlans · control is on");
+        assert_eq!(tooltip(&state(true, true), false), "LuckyPlans · the agent is at work");
+        assert_eq!(
+            tooltip(&state(true, true), true),
+            "LuckyPlans · the agent is at work · the screen is shared with the room"
+        );
     }
 }

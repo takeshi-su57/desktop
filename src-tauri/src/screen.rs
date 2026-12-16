@@ -115,6 +115,37 @@ pub fn list_displays() -> Result<Vec<DisplayInfo>, String> {
 }
 
 pub fn capture(display_id: u32) -> Result<(Capture, Frame), String> {
+    let (screen, taken_at, picture) = take(display_id, MAX_SIDE)?;
+    let image = encode(&picture, JPEG_QUALITY)?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let (width, height) = picture.dimensions();
+    Ok((
+        Capture { id: id.clone(), display_id, width, height, image },
+        Frame { capture_id: id, taken_at, width, height, screen, picture: Arc::new(picture) },
+    ))
+}
+
+/// Longest side of what the device room sees: enough to follow, cheap to send.
+const PREVIEW_SIDE: u32 = 1280;
+const PREVIEW_QUALITY: u8 = 60;
+
+/// What the device room sees (room.rs). Never used to decide an action.
+#[derive(Clone, Debug)]
+pub struct Preview {
+    pub width: u32,
+    pub height: u32,
+    /// JPEG as a `data:` URL.
+    pub image: String,
+}
+
+pub fn preview(display_id: u32) -> Result<Preview, String> {
+    let (_, _, picture) = take(display_id, PREVIEW_SIDE)?;
+    let (width, height) = picture.dimensions();
+    Ok(Preview { width, height, image: encode(&picture, PREVIEW_QUALITY)? })
+}
+
+/// The display as it is now, no larger than `side` either way.
+fn take(display_id: u32, side: u32) -> Result<(Area, Instant, RgbImage), String> {
     let monitor = Monitor::all()
         .map_err(failed)?
         .into_iter()
@@ -127,29 +158,19 @@ pub fn capture(display_id: u32) -> Result<(Capture, Frame), String> {
     if screen.width == 0 || screen.height == 0 {
         return Err("The screen could not be read: the picture is empty.".to_owned());
     }
-
     let mut picture = DynamicImage::ImageRgba8(shot);
-    if screen.width.max(screen.height) > MAX_SIDE {
-        picture = picture.resize(MAX_SIDE, MAX_SIDE, FilterType::Triangle);
+    if screen.width.max(screen.height) > side {
+        picture = picture.resize(side, side, FilterType::Triangle);
     }
-    let picture = picture.into_rgb8();
-    let mut jpeg = Vec::new();
-    JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY)
-        .encode_image(&picture)
-        .map_err(|err| format!("The capture could not be saved: {err}"))?;
+    Ok((screen, taken_at, picture.into_rgb8()))
+}
 
-    let id = uuid::Uuid::new_v4().to_string();
-    let (width, height) = picture.dimensions();
-    Ok((
-        Capture {
-            id: id.clone(),
-            display_id,
-            width,
-            height,
-            image: format!("data:image/jpeg;base64,{}", BASE64_STANDARD.encode(jpeg)),
-        },
-        Frame { capture_id: id, taken_at, width, height, screen, picture: Arc::new(picture) },
-    ))
+fn encode(picture: &RgbImage, quality: u8) -> Result<String, String> {
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, quality)
+        .encode_image(picture)
+        .map_err(|err| format!("The capture could not be saved: {err}"))?;
+    Ok(format!("data:image/jpeg;base64,{}", BASE64_STANDARD.encode(jpeg)))
 }
 
 /// The display's top left corner in physical desktop pixels.

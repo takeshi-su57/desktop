@@ -12,12 +12,15 @@ const json = (value) => '```json\n' + JSON.stringify(value) + '\n```';
 test('the agent works on a task, and the person can stop it', { timeout: 300_000 }, async (t) => {
   const asked = [];
   let think;
-  const server = await standIn((text, jpeg) => {
-    asked.push(text);
-    if (process.env.SCREENSHOTS)
-      writeFileSync(`${process.env.SCREENSHOTS}/agent-${String(asked.length)}.jpg`, jpeg);
-    return think(text);
-  });
+  const server = await standIn(
+    (text, jpeg) => {
+      asked.push(text);
+      if (process.env.SCREENSHOTS)
+        writeFileSync(`${process.env.SCREENSHOTS}/agent-${String(asked.length)}.jpg`, jpeg);
+      return think(text);
+    },
+    { before: true },
+  );
   t.after(() => server.stop());
   const app = await openApp({ LUCKYPLANS_SIGN_IN_CAPTURES: '1' });
   t.after(() => app.stop());
@@ -90,6 +93,12 @@ test('the agent works on a task, and the person can stop it', { timeout: 300_000
   );
   assert.match(asked[0], /^Step 1 of at most 40\.\nTask: Write hello into the field\n/);
   assert.match(asked[1], /1\. click at \d+, \d+: done\n2\. type 20 characters: done/);
+  // A server from before conversations per computer is asked as before.
+  assert.ok(server.agentDevices.length > 0);
+  assert.ok(
+    server.agentDevices.every((device) => device === null),
+    String(server.agentDevices),
+  );
   assert.equal((await call('get_control')).allowed, false);
   if (process.env.SCREENSHOTS) {
     await new Promise((done) => setTimeout(done, 1500)); // let it paint

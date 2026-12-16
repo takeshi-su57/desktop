@@ -59,8 +59,10 @@ pub struct Done {
 #[derive(Clone, Debug, Serialize)]
 pub struct Step {
     /// The person's words, and not the agent's.
-    person: bool,
-    said: String,
+    pub(crate) person: bool,
+    /// For the person's words: the admin who wrote them in the device room.
+    pub(crate) from: Option<String>,
+    pub(crate) said: String,
     actions: Vec<Done>,
 }
 
@@ -76,18 +78,20 @@ pub enum Outcome {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct End {
-    outcome: Outcome,
+    pub(crate) outcome: Outcome,
     text: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct AgentState {
-    running: bool,
-    task: Option<String>,
+    pub(crate) running: bool,
+    pub(crate) task: Option<String>,
+    /// The admin who gave the task in the device room; none when it was typed here.
+    pub(crate) from: Option<String>,
     /// Oldest first.
-    steps: Vec<Step>,
+    pub(crate) steps: Vec<Step>,
     /// How the last run ended.
-    end: Option<End>,
+    pub(crate) end: Option<End>,
 }
 
 type OnChange = Box<dyn Fn(&AgentState) + Send + Sync>;
@@ -116,6 +120,9 @@ pub struct Order {
     pub share_captures: bool,
     /// An answer or addition to the task before, and not a new task.
     pub follow_up: bool,
+    /// The admin who gave it in the device room (room.rs). Never from the window.
+    #[serde(skip)]
+    pub from: Option<String>,
 }
 
 impl Agent {
@@ -174,10 +181,17 @@ impl Agent {
         };
         self.change(|state| {
             state.end = None;
+            let from = order.from.clone();
             if follow_up {
-                state.steps.push(Step { person: true, said: text.to_owned(), actions: vec![] });
+                state.steps.push(Step {
+                    person: true,
+                    from,
+                    said: text.to_owned(),
+                    actions: vec![],
+                });
             } else {
                 state.task = Some(text.to_owned());
+                state.from = from;
                 state.steps.clear();
             }
         });
@@ -238,7 +252,9 @@ impl Agent {
                 failures + 1
             };
             let reason = done.last().and_then(|done| done.error.clone());
-            self.change(|state| state.steps.push(Step { person: false, said, actions: done }));
+            self.change(|state| {
+                state.steps.push(Step { person: false, from: None, said, actions: done });
+            });
             if !wanted() {
                 return end(Outcome::Stopped, STOPPED.to_owned());
             }
@@ -423,6 +439,8 @@ impl Move {
 /// The model on a research node, asked through the person's LuckyPlans server.
 pub struct ServerMind {
     pub account: Arc<Account>,
+    /// This computer's id in the device room: it has its own conversation.
+    pub device_id: String,
 }
 
 /// How long one step may take, with a node that has to start the agent first.
@@ -433,7 +451,7 @@ const MAX_OUTAGE: Duration = Duration::from_secs(30);
 impl Mind for ServerMind {
     fn forget(&self) -> Result<(), String> {
         let session = self.account.session().ok_or("Sign in first.")?;
-        api::reset_agent(&session.server_url, &session.access_token)
+        api::reset_agent(&session.server_url, &session.access_token, &self.device_id)
             .map(|_| ())
             .map_err(|err| err.to_string())
     }
@@ -446,13 +464,15 @@ impl Mind for ServerMind {
     ) -> Result<String, String> {
         let session = self.account.session().ok_or("You are signed out.")?;
         let (url, token) = (&session.server_url, &session.access_token);
-        let asked = api::ask_agent(url, token, text, capture).map_err(|err| err.to_string())?;
+        let device = &self.device_id;
+        let asked =
+            api::ask_agent(url, token, device, text, capture).map_err(|err| err.to_string())?;
         let question = asked.messages.last().map(|turn| turn.id.clone()).unwrap_or_default();
         let started = Instant::now();
         let mut heard = Instant::now();
         while wanted() {
             thread::sleep(Duration::from_secs(1));
-            let now = match api::read_agent(url, token) {
+            let now = match api::read_agent(url, token, device) {
                 Ok(now) => now,
                 Err(AgentError::Failed(_)) if heard.elapsed() < MAX_OUTAGE => continue,
                 Err(err) => return Err(err.to_string()),
@@ -609,7 +629,13 @@ mod tests {
     }
 
     fn order(text: &str) -> Order {
-        Order { text: text.into(), display_id: 1, share_captures: true, follow_up: false }
+        Order {
+            text: text.into(),
+            display_id: 1,
+            share_captures: true,
+            follow_up: false,
+            from: None,
+        }
     }
 
     impl World {

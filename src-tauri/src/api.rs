@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::{
     io::ErrorKind,
     net::{TcpStream, ToSocketAddrs},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 use tungstenite::{
@@ -125,10 +126,50 @@ pub struct Turn {
 const ASK_AGENT: &str = "mutation DesktopAgentStep($input: AskRoleChatInput!) {
   askRoleChat(input: $input) { id status problem messages { id reply } }
 }";
-const READ_AGENT: &str = "query DesktopAgent {
+const READ_AGENT: &str = "query DesktopAgent($deviceId: String) {
+  roleChat(kind: \"desktop\", deviceId: $deviceId) { id status problem messages { id reply } }
+}";
+const RESET_AGENT: &str = "mutation DesktopAgentReset($deviceId: String) { resetRoleChat(kind: \"desktop\", deviceId: $deviceId) }";
+// For a server from before conversations per computer.
+const READ_AGENT_BEFORE: &str = "query DesktopAgent {
   roleChat(kind: \"desktop\") { id status problem messages { id reply } }
 }";
-const RESET_AGENT: &str = "mutation DesktopAgentReset { resetRoleChat(kind: \"desktop\") }";
+const RESET_AGENT_BEFORE: &str = "mutation DesktopAgentReset { resetRoleChat(kind: \"desktop\") }";
+
+/// Servers found to be from before conversations per computer, until the app restarts.
+static WITHOUT_DEVICE_IDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// What a server from before conversations per computer says about a device id.
+fn no_device_ids(message: &str) -> bool {
+    message.contains("deviceId")
+        && (message.starts_with("Unknown argument") || message.contains("is not defined by type"))
+}
+
+fn knows_device_ids(server_url: &str) -> bool {
+    WITHOUT_DEVICE_IDS.lock().map_or(true, |old| !old.iter().any(|url| url == server_url))
+}
+
+/// Asks with this computer's id, so it has its own conversation; a server
+/// from before that is asked as before, by the person alone.
+fn agent_call_for<T: serde::de::DeserializeOwned>(
+    server_url: &str,
+    access_token: &str,
+    field: &str,
+    with_id: (&str, &Value),
+    without_id: (&str, &Value),
+) -> Result<T, AgentError> {
+    if knows_device_ids(server_url) {
+        match agent_call(server_url, access_token, (with_id.0, field), with_id.1) {
+            Err(AgentError::Refused(message)) if no_device_ids(&message) => {
+                if let Ok(mut old) = WITHOUT_DEVICE_IDS.lock() {
+                    old.push(server_url.to_owned());
+                }
+            }
+            other => return other,
+        }
+    }
+    agent_call(server_url, access_token, (without_id.0, field), without_id.1)
+}
 
 /// Why the agent's server part did not do what was asked.
 #[derive(Debug)]
@@ -173,24 +214,138 @@ fn agent_call<T: serde::de::DeserializeOwned>(
 pub fn ask_agent(
     server_url: &str,
     access_token: &str,
+    device_id: &str,
     text: &str,
     capture: &str,
 ) -> Result<Conversation, AgentError> {
     let input = json!({ "kind": "desktop", "text": text, "screenshots": [capture] });
-    agent_call(server_url, access_token, (ASK_AGENT, "askRoleChat"), &json!({ "input": input }))
+    let mut with_id = input.clone();
+    with_id["deviceId"] = device_id.into();
+    agent_call_for(
+        server_url,
+        access_token,
+        "askRoleChat",
+        (ASK_AGENT, &json!({ "input": with_id })),
+        (ASK_AGENT, &json!({ "input": input })),
+    )
 }
 
 /// None when there is no open conversation.
 pub fn read_agent(
     server_url: &str,
     access_token: &str,
+    device_id: &str,
 ) -> Result<Option<Conversation>, AgentError> {
-    agent_call(server_url, access_token, (READ_AGENT, "roleChat"), &json!({}))
+    agent_call_for(
+        server_url,
+        access_token,
+        "roleChat",
+        (READ_AGENT, &json!({ "deviceId": device_id })),
+        (READ_AGENT_BEFORE, &json!({})),
+    )
 }
 
 /// Puts the conversation away: the next step starts another.
-pub fn reset_agent(server_url: &str, access_token: &str) -> Result<bool, AgentError> {
-    agent_call(server_url, access_token, (RESET_AGENT, "resetRoleChat"), &json!({}))
+pub fn reset_agent(
+    server_url: &str,
+    access_token: &str,
+    device_id: &str,
+) -> Result<bool, AgentError> {
+    agent_call_for(
+        server_url,
+        access_token,
+        "resetRoleChat",
+        (RESET_AGENT, &json!({ "deviceId": device_id })),
+        (RESET_AGENT_BEFORE, &json!({})),
+    )
+}
+
+// The device room (room.rs, and docs/device-room.md in the server's repository).
+
+/// Something the room asks this computer. Data to check, like an agent's answer.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Command {
+    pub id: String,
+    /// task, answer, stop or pause.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub text: Option<String>,
+    /// The admin who asked, by name.
+    pub by: Option<String>,
+    /// How long ago it was asked, by the server's clock.
+    pub age_ms: u64,
+}
+
+const COMMAND_FIELDS: &str = "id type text by ageMs";
+
+fn publish_share_query() -> String {
+    format!(
+        "mutation DesktopSharePublish($input: DesktopShareInput!) {{
+  publishDesktopShare(input: $input) {{ commands {{ {COMMAND_FIELDS} }} }}
+}}"
+    )
+}
+
+const REPORT_COMMAND: &str =
+    "mutation DesktopShareReport($id: String!, $ok: Boolean!, $message: String) {
+  reportDesktopShareCommand(id: $id, ok: $ok, message: $message)
+}";
+
+fn commands_query() -> String {
+    format!(
+        "subscription DesktopShareCommands($deviceId: String!) {{
+  desktopShareCommands(deviceId: $deviceId) {{ {COMMAND_FIELDS} }}
+}}"
+    )
+}
+
+/// Why the room did not take what this computer sent.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RoomRefusal {
+    /// A server from before the room.
+    Unsupported,
+    SignedOut,
+    /// In the server's words, or why it could not be reached.
+    Other(String),
+}
+
+/// What a server from before a field says about it.
+fn unknown_field(message: &str) -> bool {
+    message.starts_with("Cannot query field") || message.starts_with("Unknown type")
+}
+
+/// Sends this computer's share; answers with the commands waiting for it.
+pub fn publish_share(
+    server_url: &str,
+    access_token: &str,
+    share: &Value,
+) -> Result<Vec<Command>, RoomRefusal> {
+    let mut body =
+        post(server_url, Some(access_token), &publish_share_query(), &json!({ "input": share }))
+            .map_err(|err| RoomRefusal::Other(err.to_string()))?;
+    match first_error(&body) {
+        Some(UNAUTHORIZED) => return Err(RoomRefusal::SignedOut),
+        Some(message) if unknown_field(message) => return Err(RoomRefusal::Unsupported),
+        Some(message) => return Err(RoomRefusal::Other(message.to_owned())),
+        None => {}
+    }
+    serde_json::from_value(body["data"]["publishDesktopShare"]["commands"].take())
+        .map_err(|_| RoomRefusal::Other(Failure::Unclear(200).to_string()))
+}
+
+/// Tells the room what came of a command. Best effort: it gives up after 30 s.
+pub fn report_command(
+    server_url: &str,
+    access_token: &str,
+    id: &str,
+    ok: bool,
+    message: &str,
+) -> Result<(), String> {
+    let variables = json!({ "id": id, "ok": ok, "message": message });
+    let body = post(server_url, Some(access_token), REPORT_COMMAND, &variables)
+        .map_err(|err| err.to_string())?;
+    first_error(&body).map_or(Ok(()), |message| Err(message.to_owned()))
 }
 
 const UNAUTHORIZED: &str = "Unauthorized";
@@ -229,14 +384,20 @@ pub enum LinkEnd {
     Lost(String),
 }
 
+/// Where commands from the device room go: this computer's id, and who takes them.
+pub type Commands<'a> = Option<(&'a str, &'a dyn Fn(Command))>;
+
 /// Opens the link and reports until it ends. `wanted` is asked twice a second.
+/// With `commands`, it also listens for the device room's commands to this
+/// computer; a server without the room just sends none.
 pub fn listen(
     server_url: &str,
     access_token: &str,
     wanted: &dyn Fn() -> bool,
     report: &mut dyn FnMut(ServerStatus),
+    commands: Commands<'_>,
 ) -> LinkEnd {
-    match try_listen(server_url, access_token, wanted, report) {
+    match try_listen(server_url, access_token, wanted, report, commands) {
         Ok(end) => end,
         Err(_) if !wanted() => LinkEnd::Stopped,
         Err(reason) => LinkEnd::Lost(reason),
@@ -250,6 +411,7 @@ fn try_listen(
     access_token: &str,
     wanted: &dyn Fn() -> bool,
     report: &mut dyn FnMut(ServerStatus),
+    commands: Commands<'_>,
 ) -> Result<LinkEnd, String> {
     let mut socket = connect(server_url)?;
     send(
@@ -288,12 +450,33 @@ fn try_listen(
 
         let message: Value = serde_json::from_str(text.as_str())
             .map_err(|_| "The server sent something unreadable.".to_owned())?;
+        let for_commands = message["id"] == "commands";
         match message["type"].as_str() {
-            Some("connection_ack") => send(
-                &mut socket,
-                &json!({ "id": "status", "type": "subscribe", "payload": { "query": STATUS } }),
-            )?,
+            Some("connection_ack") => {
+                send(
+                    &mut socket,
+                    &json!({ "id": "status", "type": "subscribe", "payload": { "query": STATUS } }),
+                )?;
+                if let Some((device_id, _)) = commands {
+                    let payload = json!({ "query": commands_query(), "variables": { "deviceId": device_id } });
+                    send(
+                        &mut socket,
+                        &json!({ "id": "commands", "type": "subscribe", "payload": payload }),
+                    )?;
+                }
+            }
             Some("ping") => send(&mut socket, &json!({ "type": "pong" }))?,
+            // Commands have their own stream; a server without the room refuses
+            // it, and the status goes on.
+            Some("next") if for_commands => {
+                let command = serde_json::from_value::<Command>(
+                    message["payload"]["data"]["desktopShareCommands"].clone(),
+                );
+                if let (Some((_, take)), Ok(command)) = (commands, command) {
+                    take(command);
+                }
+            }
+            Some("error" | "complete") if for_commands => {}
             Some("next") => {
                 let payload = &message["payload"];
                 if let Some(reason) = first_error(payload) {
@@ -366,4 +549,20 @@ fn connect(server_url: &str) -> Result<Socket, String> {
         .map_err(|err| unreachable(err.to_string()))?;
     patience(POLL)?;
     Ok(socket)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_without_device_ids_is_known_by_its_words() {
+        // graphql-js, for an argument and for an input field it does not have.
+        assert!(no_device_ids("Unknown argument \"deviceId\" on field \"Query.roleChat\"."));
+        assert!(no_device_ids(
+            "Variable \"$input\" got invalid value { kind: \"desktop\", deviceId: \"a\" }; Field \"deviceId\" is not defined by type \"AskRoleChatInput\"."
+        ));
+        assert!(!no_device_ids("deviceId is 1 to 64 letters, digits and dashes"));
+        assert!(!no_device_ids("Unknown argument \"kind\" on field \"Query.roleChat\"."));
+    }
 }
