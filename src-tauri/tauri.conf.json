@@ -22,7 +22,19 @@
     "category": "Utility",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.png", "icons/icon.ico"],
     "windows": {
-      "nsis": { "installMode": "currentUser" }
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEMyQzU2ODk4N0JFQjlBOUIKUldTYm11dDdtR2pGd2lvazhqbXBFcmxuZ3dFbGhPSCt4UW5uWGhpSkpSNGE3RTlhN0ZZcWpXSy8K",
+      "endpoints": ["https://github.com/takeshi-su57/desktop/releases/latest/download/latest.json"],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

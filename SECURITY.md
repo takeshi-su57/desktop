@@ -77,16 +77,63 @@ paying, deleting or installing; never type passwords; no terminal. A model can g
 this wrong, or be talked into something by what it reads. That is why the person
 stays at the computer, and why the stop keys work everywhere.
 
+## Updates
+
+An update replaces the app's program, so it is held to these rules
+(`update.rs`):
+
+- **Our releases only.** The app asks one address, over https:
+  `latest.json` of this repository's newest GitHub release. It downloads only
+  from this repository's releases.
+- **Our signature only.** An installer is checked against the public key built
+  into the app, before it is kept and again right before it runs. The signature
+  also names the version, so an old release cannot be passed off as a new one.
+- **Never back.** Only a version newer than the running one is installed.
+- **Never under someone.** Installing starts only while control is off and the
+  agent is not at work, checked in the core right before it begins; from then
+  on control cannot be turned on. Without a click from the person, it installs
+  only at the start, before anyone has used the app, or when the app is closed.
+- **The window only asks.** It may read the state, ask for a check, and ask to
+  restart; the core decides. It has no permission for Tauri's updater plugin.
+- **Nothing is kept.** The installer stays in memory until it runs. A failed
+  check or download changes nothing.
+- An update does not touch the sign-in, the server address or control, which is
+  off after every start, as always.
+- On Linux nothing is installed: that needs root, and asking for a password is
+  not the app's to do.
+
+**Who can publish an update:** the release workflow, which runs on merges to
+`main` and by hand, and holds the private key as repository secrets. So anyone
+who can merge to `main`, change workflows or read the repository's secrets can
+ship an update to every installed copy. Keep that list short, and review
+changes to `.github/workflows/` like code.
+
+**A stolen key** (with its password) lets the thief sign an installer that
+installed copies accept and run, with the person's rights, like any program
+they install. They still have to get it to the app: into this repository's
+releases (write access to it), or onto the network path of a computer whose
+trusted certificates they control. Without the key neither works; without
+one of those the key alone does nothing.
+After a leak: delete the secrets, make a new key pair, put its public half into
+`tauri.conf.json`, and release. Copies installed before can no longer be
+updated safely: everyone installs the new version by hand. A lost key has the
+same end without the danger: keep a copy of it safe.
+
+The installers are not code-signed for Windows (SmartScreen warns once at the
+first, manual install); updates are protected by the updater signature above.
+
 ## Code
 
 - The window is untrusted ground: it reaches the core only through the commands
   in `src-tauri/src/lib.rs`, and the core checks every argument itself.
 - From Tauri the window may only listen to events
   (`src-tauri/capabilities/main.json`). No shell, file system or HTTP plugin is
-  installed; a new plugin or permission needs a reason in the PR.
+  installed; a new plugin or permission needs a reason in the PR. The updater
+  plugin is used by the core alone.
 - The window shows only its own files: strict CSP, no navigation elsewhere.
 - The `e2e` build feature opens a debugging port for the test. Installers are
-  built without it.
+  built without it, and CI and the release check that the program does not
+  contain it.
 - `unsafe` Rust is denied. The one exception is the Windows call that places the
   pointer (`input.rs`).
 - This repository is public: no keys, tokens or private addresses.

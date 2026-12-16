@@ -1,0 +1,275 @@
+name: Release
+
+# Every push to main (a merged PR) that changes more than docs releases a new
+# version: the Windows installer and the Linux .deb, signed for the updater,
+# and latest.json, which installed copies read. See README.md, "Releasing".
+#
+# Order matters: build, test and sign first; only then commit the version
+# bump, tag and publish. A failed run leaves main, tags and releases
+# untouched, so running it again is always safe.
+#
+# A run that loses the race to push its release commit (main moved while it
+# built) leaves the release to the run of the newer push. The first release is
+# started by hand (Run workflow), never by a merge.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump (auto = from commit messages; the first release keeps the version)
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+
+permissions:
+  contents: read
+
+# One release at a time. A run waiting behind another is replaced by a newer
+# one, which releases everything merged in between.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.version.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0 # tags and history, to pick the version bump
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Pick the version bump
+        id: plan
+        env:
+          INPUT_BUMP: ${{ inputs.bump || 'auto' }}
+        run: |
+          last="$(git describe --tags --match 'v*.*.*' --abbrev=0 2>/dev/null || true)"
+          if [ -z "$last" ]; then
+            if [ "$GITHUB_EVENT_NAME" = push ]; then
+              echo "::notice::No release yet. Start the first one by hand: Actions, Release, Run workflow."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            # The first release keeps the version in Cargo.toml, unless a bump was chosen.
+            bump="$INPUT_BUMP"
+            [ "$bump" = auto ] && bump=none
+            echo "First release. Bump: $bump."
+            echo "bump=$bump" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Commits since the last release, without our own release commits.
+          subjects="$(git log --format=%s "$last..HEAD" | grep -v '^chore(release): ' || true)"
+          if [ -z "$subjects" ]; then
+            echo "Nothing new since $last; no release."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A merge: release only when something besides docs changed.
+          # (Run the workflow by hand to release anyway.)
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            changed="$(git diff --name-only "$last" HEAD -- . \
+              ':(exclude,glob)**/*.md' ':(exclude,glob)docs/**' \
+              ':(exclude).github/dependabot.yml' ':(exclude,glob).vscode/**')"
+            if [ -z "$changed" ]; then
+              echo "Only docs changed since $last; no release."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          bump="$INPUT_BUMP"
+          if [ "$bump" = auto ]; then
+            # Conventional commits: "type!:" or BREAKING CHANGE -> major,
+            # feat -> minor, anything else -> patch.
+            bodies="$(git log --format=%B "$last..HEAD")"
+            if printf '%s\n' "$subjects" | grep -qE '^[a-z]+(\([^)]*\))?!:' \
+              || printf '%s\n' "$bodies" | grep -q 'BREAKING CHANGE'; then
+              bump='major'
+            elif printf '%s\n' "$subjects" | grep -qE '^feat(\([^)]*\))?:'; then
+              bump='minor'
+            else
+              bump='patch'
+            fi
+          fi
+          echo "Last release: $last. Bump: $bump."
+          echo "bump=$bump" >> "$GITHUB_OUTPUT"
+
+      - name: The new version (not committed yet)
+        if: steps.plan.outputs.skip != 'true'
+        id: version
+        env:
+          BUMP: ${{ steps.plan.outputs.bump }}
+        run: |
+          if [ "$BUMP" = none ]; then
+            version="$(node scripts/version.mjs)"
+          else
+            version="$(node scripts/version.mjs bump "$BUMP")"
+          fi
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "::error::v$version is already released."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # Every job builds this very commit, whatever is merged meanwhile.
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Releasing v$version"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            run: ''
+          # Older on purpose: the .deb also runs on newer systems.
+          - os: ubuntu-24.04
+            run: xvfb-run -a -s '-screen 0 1920x1080x24'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $(cat docker/linux-packages.txt)
+      - run: rustup toolchain install stable --profile minimal -c rustfmt -c clippy && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      - run: npm ci
+      - name: Set the version
+        run: node scripts/version.mjs set "$VERSION"
+      - run: npm run check
+
+      - name: Build and sign the installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ] || [ -z "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
+            echo "::error::The secrets TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD are not set (see README.md, Releasing)."
+            exit 1
+          fi
+          # No features: the `e2e` test feature is never in a release.
+          npm run dist -- --config '{"bundle":{"createUpdaterArtifacts":true}}'
+
+      - name: Not a test build
+        run: |
+          for binary in src-tauri/target/release/luckyplans-desktop src-tauri/target/release/luckyplans-desktop.exe; do
+            [ -f "$binary" ] || continue
+            if grep -q 'remote-debugging-port' "$binary"; then
+              echo "::error::$binary was built with the e2e feature."
+              exit 1
+            fi
+          done
+
+      - name: The installed app opens its window
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $setup = Get-Item src-tauri/target/release/bundle/nsis/*-setup.exe
+          Start-Process $setup -ArgumentList '/S' -Wait
+          $app = Start-Process "$env:LOCALAPPDATA/LuckyPlans/luckyplans-desktop.exe" -PassThru
+          while (-not (Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe' and commandline like '%type=renderer%' and commandline like '%luckyplans%'")) {
+            if ($app.HasExited) { throw "The app ended with code $($app.ExitCode)" }
+            Start-Sleep 1
+          }
+          taskkill /pid $app.Id /t /f
+
+      - name: Browser for the test
+        if: runner.os == 'Linux'
+        run: npx playwright-core install --with-deps chromium
+      - run: npm run build:e2e
+      - name: Use the real mouse and keyboard
+        timeout-minutes: 8
+        run: ${{ matrix.run }} npm run test:e2e
+
+      - name: Gather the signed installer
+        run: |
+          mkdir release
+          cp src-tauri/target/release/bundle/nsis/*_"$VERSION"_*-setup.exe* release/ 2>/dev/null || true
+          cp src-tauri/target/release/bundle/deb/*_"$VERSION"_*.deb* release/ 2>/dev/null || true
+          ls -l release
+          # An installer and its signature.
+          [ "$(ls release | wc -l)" -eq 2 ]
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ runner.os }}
+          path: release/
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: release-*
+          path: release
+          merge-multiple: true
+
+      - name: Write the update manifest
+        run: |
+          node scripts/update-manifest.mjs "$VERSION" release \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/v$VERSION/" release/latest.json
+          cat release/latest.json
+
+      # Everything passed: now record the version on main and publish.
+      # A push made with GITHUB_TOKEN does not start workflows, so this
+      # commit does not start another release.
+      - name: Commit, tag and create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$VERSION"
+          node scripts/version.mjs set "$VERSION"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # The first release keeps its version: nothing to commit.
+          git diff --quiet || git commit -am "chore(release): $tag"
+          git tag "$tag"
+          if ! git push --atomic origin HEAD:main "$tag"; then
+            # Someone merged while we built. Their push started a newer run,
+            # which releases everything; this one stops without publishing.
+            echo "::warning::main moved during the release; the newer run releases instead."
+            exit 0
+          fi
+          gh release create "$tag" release/* \
+            --title "LuckyPlans desktop $tag" --generate-notes --verify-tag

@@ -24,7 +24,7 @@ export default defineConfig(
     },
   },
   {
-    files: ['*.config.{js,ts}', 'e2e/**/*.mjs'],
+    files: ['*.config.{js,ts}', 'e2e/**/*.mjs', 'scripts/**/*.mjs'],
     extends: [tseslint.configs.disableTypeChecked],
   },
   prettier,

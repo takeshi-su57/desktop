@@ -28,6 +28,9 @@ serde_json = "1"
 tauri = { version = "2", features = [] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
+# Updates: checks the signature and the version (see update.rs). Without its zip
+# and system proxy extras: the installer is downloaded as it is.
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls"] }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 ureq = "3"
 url = "2"
@@ -41,6 +44,7 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_Win
 gtk = "0.19"
 
 [dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 tempfile = "3"
 
 [lints.rust]

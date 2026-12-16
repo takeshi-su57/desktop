@@ -80,10 +80,31 @@ export interface AgentOrder {
   followUp: boolean;
 }
 
+/** Updates, decided and installed by the core (src-tauri/src/update.rs). */
+export interface UpdateState {
+  /** The running version. */
+  current: string;
+  /** install: Windows installer copy; tell: only says a new version is out; off: not installed. */
+  mode: 'install' | 'tell' | 'off';
+  phase:
+    | { state: 'idle' }
+    | { state: 'checking' }
+    | { state: 'downloading'; version: string }
+    | { state: 'ready'; version: string }
+    | { state: 'available'; version: string }
+    | { state: 'installing'; version: string };
+  /** Why the last check, download or install failed; the next check tries again. */
+  error: string | null;
+  /** Milliseconds since 1970. */
+  checkedAt: number | null;
+  releasesPage: string;
+}
+
 interface Events {
   'control-changed': ControlState;
   'account-changed': AccountState;
   'agent-changed': AgentState;
+  'update-changed': UpdateState;
 }
 
 /** Calls back on every event; returns the unsubscribe. */
@@ -136,6 +157,13 @@ export const desktop = {
   /** Answers once the agent has control; the rest comes through onAgent. */
   startAgent: (order: AgentOrder) => invoke<null>('start_agent', { order }),
   onAgent: (listener: (state: AgentState) => void) => on('agent-changed', listener),
+  getUpdate: () => invoke<UpdateState>('get_update'),
+  checkUpdate: () => invoke<UpdateState>('check_update'),
+  /** On Windows the app ends, and the new version starts. */
+  restartToUpdate: () => invoke<null>('restart_to_update'),
+  /** Someone is using the window: an update waits for a restart or the end. */
+  noteUse: () => invoke<null>('note_use'),
+  onUpdate: (listener: (state: UpdateState) => void) => on('update-changed', listener),
 };
 
 /** Rust sends its errors as plain text, fit to show. */
