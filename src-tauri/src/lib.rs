@@ -16,9 +16,9 @@ mod update;
 use account::{Account, AccountState, Keychain};
 use actions::Action;
 use agent::{Agent, AgentState, Order, ServerMind, Stage};
-use controller::{ControlState, Controller};
+use controller::{ControlState, Controller, Pace};
 use room::{Room, RoomState};
-use screen::{Capture, DisplayInfo, Frame};
+use screen::{Area, Capture, DisplayInfo, Frame};
 use server::{Ping, Settings};
 use sign::ScreenSign;
 use std::{
@@ -264,8 +264,8 @@ impl Stage for Desktop {
         bring_window(&self.0);
     }
 
-    fn look(&self, display_id: u32) -> Result<(Capture, Frame), String> {
-        screen::capture(display_id)
+    fn look(&self, display_id: u32, part: Option<Area>) -> Result<Frame, String> {
+        screen::look(display_id, part)
     }
 }
 
@@ -364,10 +364,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     app.manage(TrayCell::default());
     let handle = app.handle().clone();
-    app.manage(Controller::new(
+    app.manage(Controller::paced(
         driver,
         Arc::new(ScreenSign::new(app.handle().clone())),
         STOP_SHORTCUT,
+        Pace::HUMAN,
         Box::new(move |state| {
             show_in_tray(&handle);
             if let Err(err) = handle.emit(CONTROL_CHANGED, state) {
@@ -394,7 +395,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Arc::clone(&app.state::<Arc<Controller>>()),
         Box::new(mind),
         Box::new(Desktop(app.handle().clone())),
-        Duration::from_millis(800),
+        // Then until the screen rests, which a quiet one does at once.
+        Duration::from_millis(250),
         Box::new(move |state| {
             if let Some(room) = handle.try_state::<Arc<Room>>() {
                 room.wake();

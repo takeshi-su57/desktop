@@ -25,8 +25,12 @@ hold from the first commit.
 - **Decided on what is shown.** An action names the newest capture, at most 2
   minutes old, and points must be inside it. Before a click the app checks that
   the pointer really is there; if not, it does not click.
-- **A short list of actions.** No shell commands, no file access, no scripts.
-  Keys come from a list, without the Windows key.
+- **A short list of actions.** Pointer, wheel, text and keys: no shell commands,
+  no file access, no scripts. Keys come from a list, without the Windows key;
+  keys held for a click are Ctrl, Alt and Shift only.
+- **Nothing stays down.** A button or key the app pressed is let go again, also
+  when the action fails or is stopped half way (a drag, a click with Ctrl held).
+  A stop also ends the pointer's way to a point, a drag and a turn of the wheel.
 - **Limits.** At most 60 actions a minute.
 - **Secrets.** Private keys and recovery phrases are never typed. Typed text
   is never logged or listed, only its length. The app cannot see whether the
@@ -69,8 +73,11 @@ server; the server checks that.
   shape or more than 5 actions are refused. Each action passes the same checks as
   the person's.
 - **The screen must still be what it decided on.** Right before the first action of
-  an answer the app looks again, and refuses if the place to click, or for typing a
-  large part of the screen, has changed.
+  an answer the app looks again, and refuses if the place to click (both ends of a
+  drag), or for typing a large part of the screen, has changed.
+- **A closer look is only a look.** `zoom` sends the next capture of a part of the
+  same display, in more detail. It leaves the computer under the same consent as
+  every capture of a run, and nothing is clicked or typed for it.
 - **Not our own window.** It is hidden during a run, so the agent cannot use it.
   Starting the app again brings it back and stops the agent.
 - **The sign says that the agent acts.**

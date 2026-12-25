@@ -145,21 +145,26 @@ function on<E extends keyof Events>(event: E, listener: (payload: Events[E]) => 
 /** Checked in src-tauri/src/actions.rs. */
 export type Action =
   | {
-      type: 'move' | 'click' | 'double_click' | 'right_click';
+      type: 'move' | 'double_click' | 'triple_click' | 'right_click' | 'middle_click';
       captureId: string;
       x: number;
       y: number;
     }
+  /** `hold` keeps modifiers down for the click: ctrl, shift, ctrl+shift. */
+  | { type: 'click'; captureId: string; x: number; y: number; hold?: string }
+  /** Presses the left button at x, y and lets go at toX, toY. */
+  | { type: 'drag'; captureId: string; x: number; y: number; toX: number; toY: number }
   | {
       type: 'scroll';
       captureId: string;
       x: number;
       y: number;
-      direction: 'up' | 'down';
+      direction: 'up' | 'down' | 'left' | 'right';
       amount: number;
     }
   | { type: 'type'; captureId: string; text: string }
-  | { type: 'press'; captureId: string; keys: string };
+  /** `times` presses the same keys again and again, at most 20 times. */
+  | { type: 'press'; captureId: string; keys: string; times?: number };
 
 export const desktop = {
   version: () => invoke<string>('version'),

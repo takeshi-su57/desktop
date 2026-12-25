@@ -3,7 +3,7 @@
 //! right before the action. See SECURITY.md.
 
 use crate::{
-    actions::{Action, Direction, Keys, looks_like_secret},
+    actions::{Action, Direction, Keys, Modifier, looks_like_secret},
     input::{InputDriver, MouseButton},
     screen::Frame,
     sign::Sign,
@@ -28,6 +28,51 @@ const OFF: &str = "Computer control is off.";
 const AGENT_AT_WORK: &str = "The agent is using the computer: stop it first.";
 const UPDATING: &str = "The app is being updated: control stays off until it starts again.";
 const MINUTE: Duration = Duration::from_secs(60);
+
+/// How the hands move: as a person's do, so programs see a pointer that
+/// travels and buttons that stay down for a moment, and the person at the
+/// computer can follow what happens. All zero in tests.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pace {
+    /// The longest the pointer travels to a point.
+    pub glide: Duration,
+    /// Between two points on the way, and between wheel notches.
+    pub step: Duration,
+    /// How long a button stays down, and the pause before the next click.
+    pub hold: Duration,
+}
+
+impl Pace {
+    /// For a real mouse and keyboard.
+    pub const HUMAN: Self = Self {
+        glide: Duration::from_millis(160),
+        step: Duration::from_millis(8),
+        hold: Duration::from_millis(35),
+    };
+}
+
+/// Points a drag passes at least: programs take a press and a release with
+/// nothing between for a click.
+const DRAG_POINTS: u32 = 6;
+/// The pointer travels about this far between two points on its way.
+const STRIDE: f64 = 48.0;
+
+/// The points between `from` and `to`, without either: slow at both ends.
+fn way(from: (i32, i32), to: (i32, i32), least: u32, most: u32) -> Vec<(i32, i32)> {
+    let (dx, dy) = (f64::from(to.0 - from.0), f64::from(to.1 - from.1));
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let wanted = (dx.hypot(dy) / STRIDE) as u32;
+    let count = wanted.min(most).max(least);
+    (1..=count)
+        .map(|index| {
+            let t = f64::from(index) / f64::from(count + 1);
+            let eased = t * t * (3.0 - 2.0 * t);
+            #[allow(clippy::cast_possible_truncation)]
+            let at = |start: i32, length: f64| start + (length * eased).round() as i32;
+            (at(from.0, dx), at(from.1, dy))
+        })
+        .collect()
+}
 
 /// Proof that the person gave control to the agent. It ends with the next stop:
 /// control allowed again later does not bring it back.
@@ -97,6 +142,7 @@ pub struct Controller {
     driver: Mutex<Result<Box<dyn InputDriver>, String>>,
     unavailable: Option<String>,
     stop_shortcut: &'static str,
+    pace: Pace,
     memory: Mutex<Memory>,
     on_change: OnChange,
 }
@@ -106,13 +152,26 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Controller {
+    /// Without any pauses.
+    #[cfg(test)]
     pub fn new(
         driver: Result<Box<dyn InputDriver>, String>,
         sign: Arc<dyn Sign>,
         stop_shortcut: &'static str,
         on_change: OnChange,
     ) -> Arc<Self> {
+        Self::paced(driver, sign, stop_shortcut, Pace::default(), on_change)
+    }
+
+    pub fn paced(
+        driver: Result<Box<dyn InputDriver>, String>,
+        sign: Arc<dyn Sign>,
+        stop_shortcut: &'static str,
+        pace: Pace,
+        on_change: OnChange,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            pace,
             allowed: AtomicBool::new(false),
             switch: Mutex::default(),
             sign,
@@ -305,40 +364,163 @@ impl Controller {
                 }
                 Ok(())
             }
-            Action::Press { keys, .. } => {
+            Action::Press { keys, times, .. } => {
                 let keys = Keys::parse(keys)?;
                 self.count()?;
-                self.check_allowed(who)?;
-                driver.press(&keys)
+                for time in 0..times.unwrap_or(1) {
+                    if time > 0 {
+                        std::thread::sleep(self.pace.hold);
+                    }
+                    self.check_allowed(who)?;
+                    driver.press(&keys)?;
+                }
+                Ok(())
             }
             Action::Move { x, y, .. }
             | Action::Click { x, y, .. }
             | Action::DoubleClick { x, y, .. }
+            | Action::TripleClick { x, y, .. }
             | Action::RightClick { x, y, .. }
+            | Action::MiddleClick { x, y, .. }
+            | Action::Drag { x, y, .. }
             | Action::Scroll { x, y, .. } => {
-                let (x, y) = point(*x, *y)?;
+                let from = point(*x, *y)?;
+                // Everything is checked before anything moves.
+                let to = match action {
+                    Action::Drag { to_x, to_y, .. } => Some(point(*to_x, *to_y)?),
+                    _ => None,
+                };
+                let held = match action {
+                    Action::Click { hold: Some(hold), .. } => Modifier::parse_all(hold)?,
+                    _ => vec![],
+                };
                 self.count()?;
                 self.check_allowed(who)?;
-                driver.move_to(x, y)?;
+                self.glide(who, driver.as_mut(), from)?;
                 match action {
-                    Action::Click { .. } => driver.click(MouseButton::Left),
-                    Action::RightClick { .. } => driver.click(MouseButton::Right),
+                    Action::Click { .. } => {
+                        self.click(who, driver.as_mut(), MouseButton::Left, 1, &held)
+                    }
                     Action::DoubleClick { .. } => {
-                        driver.click(MouseButton::Left)?;
-                        driver.click(MouseButton::Left)
+                        self.click(who, driver.as_mut(), MouseButton::Left, 2, &held)
+                    }
+                    Action::TripleClick { .. } => {
+                        self.click(who, driver.as_mut(), MouseButton::Left, 3, &held)
+                    }
+                    Action::RightClick { .. } => {
+                        self.click(who, driver.as_mut(), MouseButton::Right, 1, &held)
+                    }
+                    Action::MiddleClick { .. } => {
+                        self.click(who, driver.as_mut(), MouseButton::Middle, 1, &held)
                     }
                     Action::Scroll { direction, amount, .. } => {
-                        let notches = i32::try_from(*amount).map_err(|err| err.to_string())?;
-                        driver.scroll(if *direction == Direction::Down {
-                            notches
-                        } else {
-                            -notches
-                        })
+                        let notch = match direction {
+                            Direction::Down | Direction::Right => 1,
+                            Direction::Up | Direction::Left => -1,
+                        };
+                        let sideways = matches!(direction, Direction::Left | Direction::Right);
+                        // Notch by notch, as a wheel turns: a stop ends it half way.
+                        for turned in 0..*amount {
+                            if turned > 0 {
+                                std::thread::sleep(self.pace.step);
+                            }
+                            self.check_allowed(who)?;
+                            driver.scroll(notch, sideways)?;
+                        }
+                        Ok(())
                     }
-                    _ => Ok(()),
+                    _ => match to {
+                        Some(to) => self.drag(who, driver.as_mut(), from, to),
+                        None => Ok(()),
+                    },
                 }
             }
         }
+    }
+
+    /// Brings the pointer to a point along a way, as a hand does, and fails
+    /// when it did not arrive. A stop ends it on the way.
+    fn glide(&self, who: Who, driver: &mut dyn InputDriver, to: (i32, i32)) -> Result<(), String> {
+        let most = u32::try_from(self.pace.glide.as_millis() / self.pace.step.as_millis().max(1))
+            .unwrap_or(0);
+        // Not knowing where the pointer is only costs the way there.
+        if let (true, Ok(from)) = (most > 0, driver.location()) {
+            for (x, y) in way(from, to, 0, most) {
+                self.check_allowed(who)?;
+                driver.pass_by(x, y)?;
+                std::thread::sleep(self.pace.step);
+            }
+        }
+        self.check_allowed(who)?;
+        driver.move_to(to.0, to.1)
+    }
+
+    /// Clicks where the pointer is, with modifiers held. What went down is
+    /// always let go: a stuck button or Ctrl would change everything the
+    /// person does next.
+    fn click(
+        &self,
+        who: Who,
+        driver: &mut dyn InputDriver,
+        button: MouseButton,
+        times: u32,
+        held: &[Modifier],
+    ) -> Result<(), String> {
+        let mut result = Ok(());
+        let mut down = Vec::new();
+        for modifier in held {
+            if result.is_ok() {
+                down.push(*modifier);
+                result = driver.modifier(*modifier, true);
+            }
+        }
+        for time in 0..times {
+            if result.is_err() {
+                break;
+            }
+            if time > 0 {
+                std::thread::sleep(self.pace.hold);
+            }
+            result = self.check_allowed(who).and_then(|()| {
+                let pressed = driver.button(button, true);
+                std::thread::sleep(self.pace.hold);
+                pressed.and(driver.button(button, false))
+            });
+        }
+        for modifier in down.into_iter().rev() {
+            result = result.and(driver.modifier(modifier, false));
+        }
+        result
+    }
+
+    /// With the pointer at `from`: presses, travels to `to`, and lets go,
+    /// also when it is stopped on the way.
+    fn drag(
+        &self,
+        who: Who,
+        driver: &mut dyn InputDriver,
+        from: (i32, i32),
+        to: (i32, i32),
+    ) -> Result<(), String> {
+        let most = u32::try_from(self.pace.glide.as_millis() / self.pace.step.as_millis().max(1))
+            .unwrap_or(0);
+        self.check_allowed(who)?;
+        let pressed = driver.button(MouseButton::Left, true);
+        let carried = pressed.and_then(|()| {
+            // Programs begin a drag only once the pointer leaves with the button down.
+            std::thread::sleep(self.pace.hold);
+            for (x, y) in way(from, to, DRAG_POINTS, (most * 2).max(DRAG_POINTS)) {
+                self.check_allowed(who)?;
+                driver.pass_by(x, y)?;
+                std::thread::sleep(self.pace.step);
+            }
+            self.check_allowed(who)?;
+            driver.move_to(to.0, to.1)?;
+            // And drop only where the pointer has been seen to rest.
+            std::thread::sleep(self.pace.hold);
+            Ok(())
+        });
+        carried.and(driver.button(MouseButton::Left, false))
     }
 
     fn check_capture(&self, action: &Action) -> Result<Frame, String> {
@@ -404,7 +586,7 @@ mod tests {
     #[derive(Clone, Default)]
     struct Fake {
         done: Arc<Mutex<Vec<String>>>,
-        /// Told about each typed character, and waits for an answer.
+        /// Told about each typed character and each point passed, and waits for an answer.
         typed: Option<Arc<Mutex<Handshake>>>,
     }
 
@@ -416,14 +598,29 @@ mod tests {
     }
 
     impl InputDriver for Fake {
+        fn location(&mut self) -> Result<(i32, i32), String> {
+            Ok((0, 0))
+        }
         fn move_to(&mut self, x: i32, y: i32) -> Result<(), String> {
             self.log(format!("move {x} {y}"))
         }
-        fn click(&mut self, button: MouseButton) -> Result<(), String> {
-            self.log(format!("click {button:?}"))
+        fn pass_by(&mut self, x: i32, y: i32) -> Result<(), String> {
+            self.log(format!("pass {x} {y}"))?;
+            if let Some(passed) = &self.typed {
+                let (tell, wait) = &*lock(passed);
+                tell.send(()).unwrap();
+                wait.recv().unwrap();
+            }
+            Ok(())
         }
-        fn scroll(&mut self, notches: i32) -> Result<(), String> {
-            self.log(format!("scroll {notches}"))
+        fn button(&mut self, button: MouseButton, down: bool) -> Result<(), String> {
+            self.log(format!("{button:?} {}", if down { "down" } else { "up" }))
+        }
+        fn scroll(&mut self, notches: i32, sideways: bool) -> Result<(), String> {
+            self.log(format!("scroll {notches}{}", if sideways { " sideways" } else { "" }))
+        }
+        fn modifier(&mut self, modifier: Modifier, down: bool) -> Result<(), String> {
+            self.log(format!("{modifier:?} {}", if down { "down" } else { "up" }))
         }
         fn type_char(&mut self, char: char) -> Result<(), String> {
             self.log(format!("type {char}"))?;
@@ -481,12 +678,13 @@ mod tests {
             width: 100,
             height: 50,
             screen: Area { x: 1000, y: 0, width: 200, height: 100 },
+            part: None,
             picture: Arc::default(),
         }
     }
 
     fn click(id: &str, x: u32) -> Action {
-        Action::Click { capture_id: id.into(), x, y: 20 }
+        Action::Click { capture_id: id.into(), x, y: 20, hold: None }
     }
 
     fn text(value: &str) -> Action {
@@ -503,7 +701,117 @@ mod tests {
         controller.run(&click("a", 10)).unwrap();
         controller.stop();
         assert_eq!(controller.run(&click("a", 10)), Err(OFF.into()));
-        assert_eq!(*lock(&fake.done), ["move 1021 41", "click Left"]);
+        assert_eq!(*lock(&fake.done), ["move 1021 41", "Left down", "Left up"]);
+    }
+
+    #[test]
+    fn clicks_drags_and_scrolls_as_a_hand_does() {
+        let fake = Fake::default();
+        let controller = controller(&fake);
+        controller.allow().unwrap();
+        controller.saw(frame("a"));
+        let done = |action: Action| {
+            lock(&fake.done).clear();
+            controller.run(&action).unwrap();
+            lock(&fake.done).join(", ")
+        };
+        let id = || "a".to_owned();
+
+        let held =
+            Action::Click { capture_id: id(), x: 10, y: 20, hold: Some("ctrl+shift".into()) };
+        assert_eq!(
+            done(held),
+            "move 1021 41, Ctrl down, Shift down, Left down, Left up, Shift up, Ctrl up"
+        );
+        assert_eq!(
+            done(Action::TripleClick { capture_id: id(), x: 10, y: 20 }),
+            "move 1021 41, Left down, Left up, Left down, Left up, Left down, Left up"
+        );
+        assert_eq!(
+            done(Action::MiddleClick { capture_id: id(), x: 10, y: 20 }),
+            "move 1021 41, Middle down, Middle up"
+        );
+        let scroll = Action::Scroll {
+            capture_id: id(),
+            x: 10,
+            y: 20,
+            direction: Direction::Left,
+            amount: 2,
+        };
+        assert_eq!(done(scroll), "move 1021 41, scroll -1 sideways, scroll -1 sideways");
+        let press = Action::Press { capture_id: id(), keys: "tab".into(), times: Some(3) };
+        assert_eq!(done(press), "press Tab, press Tab, press Tab");
+
+        // The button goes down at the start, passes points on the way, and comes up at the end.
+        let drag = done(Action::Drag { capture_id: id(), x: 10, y: 20, to_x: 60, to_y: 20 });
+        let steps: Vec<&str> = drag.split(", ").collect();
+        assert_eq!(steps[..2], ["move 1021 41", "Left down"]);
+        assert_eq!(steps[steps.len() - 2..], ["move 1121 41", "Left up"]);
+        let passed = &steps[2..steps.len() - 2];
+        assert!(passed.len() >= 6 && passed.iter().all(|step| step.starts_with("pass ")), "{drag}");
+
+        // A drag that ends outside the capture never begins.
+        lock(&fake.done).clear();
+        let outside = Action::Drag { capture_id: id(), x: 10, y: 20, to_x: 100, to_y: 20 };
+        assert!(controller.run(&outside).unwrap_err().contains("outside"));
+        assert!(lock(&fake.done).is_empty());
+    }
+
+    #[test]
+    fn a_stop_in_the_middle_of_a_drag_lets_the_button_go() {
+        let (tell, told) = mpsc::channel();
+        let (go, wait) = mpsc::channel();
+        let fake = Fake { typed: Some(Arc::new(Mutex::new((tell, wait)))), ..Fake::default() };
+        let controller = controller(&fake);
+        controller.allow().unwrap();
+        controller.saw(frame("a"));
+        let drag = Action::Drag { capture_id: "a".into(), x: 10, y: 20, to_x: 60, to_y: 20 };
+        std::thread::scope(|scope| {
+            let dragging = scope.spawn(|| controller.run(&drag));
+            told.recv().unwrap();
+            controller.stop();
+            go.send(()).unwrap();
+            assert_eq!(dragging.join().unwrap(), Err(OFF.into()));
+        });
+        let done = lock(&fake.done);
+        assert_eq!(done.len(), 4, "{done:?}");
+        assert_eq!(done[1], "Left down");
+        assert_eq!(done[3], "Left up");
+    }
+
+    #[test]
+    fn the_pointer_travels_to_its_point() {
+        let fake = Fake::default();
+        let sign: Arc<dyn Sign> = Arc::new(FakeSign::default());
+        let pace = Pace {
+            glide: Duration::from_millis(10),
+            step: Duration::from_millis(1),
+            hold: Duration::ZERO,
+        };
+        let controller = Controller::paced(
+            Ok(Box::new(fake.clone())),
+            sign,
+            "Ctrl+Shift+F12",
+            pace,
+            Box::new(|_| {}),
+        );
+        controller.allow().unwrap();
+        controller.saw(frame("a"));
+        // From 0, 0 (where the fake pointer is) to 1021, 41.
+        controller.run(&click("a", 10)).unwrap();
+        let done = lock(&fake.done);
+        let passed: Vec<i32> = done
+            .iter()
+            .filter_map(|step| step.strip_prefix("pass "))
+            .map(|point| point.split(' ').next().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(passed.len(), 10, "{done:?}");
+        assert!(passed.windows(2).all(|pair| pair[0] < pair[1]) && passed[9] < 1021);
+        assert_eq!(done[10..], ["move 1021 41", "Left down", "Left up"]);
+
+        assert!(way((0, 0), (10, 10), 0, 20).is_empty());
+        assert_eq!(way((0, 0), (100, 0), 3, 20), [(16, 0), (50, 0), (84, 0)]);
+        assert_eq!(way((5, 5), (-4795, 5), 0, 4).len(), 4);
     }
 
     #[test]
@@ -585,7 +893,7 @@ mod tests {
         // The agent ending late leaves the person's control alone.
         controller.release(grant);
         assert!(controller.state().allowed);
-        assert_eq!(lock(&fake.done).len(), 2);
+        assert_eq!(*lock(&fake.done), ["move 1021 41", "Left down", "Left up"]);
     }
 
     #[test]

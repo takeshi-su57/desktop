@@ -6,12 +6,27 @@ use serde::Deserialize;
 
 const MAX_TEXT: usize = 2000;
 const MAX_SCROLL: u32 = 20;
+/// How often one `press` may repeat its keys.
+const MAX_TIMES: u32 = 20;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
     Up,
     Down,
+    Left,
+    Right,
+}
+
+impl Direction {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -27,12 +42,20 @@ pub enum Action {
         x: u32,
         y: u32,
     },
+    /// `hold` names modifiers kept down for the click: `ctrl`, `shift`, `ctrl+shift`.
     Click {
         capture_id: String,
         x: u32,
         y: u32,
+        #[serde(default)]
+        hold: Option<String>,
     },
     DoubleClick {
+        capture_id: String,
+        x: u32,
+        y: u32,
+    },
+    TripleClick {
         capture_id: String,
         x: u32,
         y: u32,
@@ -41,6 +64,19 @@ pub enum Action {
         capture_id: String,
         x: u32,
         y: u32,
+    },
+    MiddleClick {
+        capture_id: String,
+        x: u32,
+        y: u32,
+    },
+    /// Presses the left button at `x`, `y`, and lets go at `to_x`, `to_y`.
+    Drag {
+        capture_id: String,
+        x: u32,
+        y: u32,
+        to_x: u32,
+        to_y: u32,
     },
     /// `amount` is in wheel notches.
     Scroll {
@@ -54,9 +90,12 @@ pub enum Action {
         capture_id: String,
         text: String,
     },
+    /// `times` presses the same keys again and again, 1 when left out.
     Press {
         capture_id: String,
         keys: String,
+        #[serde(default)]
+        times: Option<u32>,
     },
 }
 
@@ -68,6 +107,9 @@ impl Action {
         let within_limits = match &action {
             Self::Scroll { amount, .. } => (1..=MAX_SCROLL).contains(amount),
             Self::Type { text, .. } => !text.is_empty() && text.chars().count() <= MAX_TEXT,
+            Self::Click { hold: Some(hold), .. } => Modifier::parse_all(hold).is_ok(),
+            Self::Press { times: Some(times), .. } => (1..=MAX_TIMES).contains(times),
+            Self::Drag { x, y, to_x, to_y, .. } => (x, y) != (to_x, to_y),
             _ => true,
         };
         if within_limits { Ok(action) } else { Err("That is not a valid action.".to_owned()) }
@@ -78,23 +120,29 @@ impl Action {
             Self::Move { capture_id, .. }
             | Self::Click { capture_id, .. }
             | Self::DoubleClick { capture_id, .. }
+            | Self::TripleClick { capture_id, .. }
             | Self::RightClick { capture_id, .. }
+            | Self::MiddleClick { capture_id, .. }
+            | Self::Drag { capture_id, .. }
             | Self::Scroll { capture_id, .. }
             | Self::Type { capture_id, .. }
             | Self::Press { capture_id, .. } => capture_id,
         }
     }
 
-    /// Where it happens, in pixels of the capture. Typing and keys go to
-    /// whatever has the focus.
-    pub fn point(&self) -> Option<(u32, u32)> {
+    /// Where it happens, in pixels of the capture: both ends of a drag. None
+    /// for typing and keys, which go to whatever has the focus.
+    pub fn points(&self) -> Vec<(u32, u32)> {
         match self {
             Self::Move { x, y, .. }
             | Self::Click { x, y, .. }
             | Self::DoubleClick { x, y, .. }
+            | Self::TripleClick { x, y, .. }
             | Self::RightClick { x, y, .. }
-            | Self::Scroll { x, y, .. } => Some((*x, *y)),
-            Self::Type { .. } | Self::Press { .. } => None,
+            | Self::MiddleClick { x, y, .. }
+            | Self::Scroll { x, y, .. } => vec![(*x, *y)],
+            Self::Drag { x, y, to_x, to_y, .. } => vec![(*x, *y), (*to_x, *to_y)],
+            Self::Type { .. } | Self::Press { .. } => vec![],
         }
     }
 
@@ -102,18 +150,29 @@ impl Action {
     pub fn describe(&self) -> String {
         match self {
             Self::Move { x, y, .. } => format!("move to {x}, {y}"),
+            // Only valid modifiers are repeated, as for `press` below.
+            Self::Click { x, y, hold: Some(hold), .. } if Modifier::parse_all(hold).is_ok() => {
+                format!("{} click at {x}, {y}", hold.to_lowercase())
+            }
             Self::Click { x, y, .. } => format!("click at {x}, {y}"),
             Self::DoubleClick { x, y, .. } => format!("double click at {x}, {y}"),
+            Self::TripleClick { x, y, .. } => format!("triple click at {x}, {y}"),
             Self::RightClick { x, y, .. } => format!("right click at {x}, {y}"),
+            Self::MiddleClick { x, y, .. } => format!("middle click at {x}, {y}"),
+            Self::Drag { x, y, to_x, to_y, .. } => {
+                format!("drag from {x}, {y} to {to_x}, {to_y}")
+            }
             Self::Scroll { x, y, direction, amount, .. } => {
-                let direction = if *direction == Direction::Up { "up" } else { "down" };
-                format!("scroll {direction} {amount} at {x}, {y}")
+                format!("scroll {} {amount} at {x}, {y}", direction.name())
             }
             Self::Type { text, .. } => format!("type {} characters", text.chars().count()),
             // Only a valid combination is repeated: anything else could be misplaced text.
-            Self::Press { keys, .. } => match Keys::parse(keys) {
-                Ok(_) => format!("press {}", keys.to_lowercase()),
-                Err(_) => "press unknown keys".to_owned(),
+            Self::Press { keys, times, .. } => match (Keys::parse(keys), times) {
+                (Ok(_), Some(times @ 2..)) => {
+                    format!("press {} {times} times", keys.to_lowercase())
+                }
+                (Ok(_), _) => format!("press {}", keys.to_lowercase()),
+                (Err(_), _) => "press unknown keys".to_owned(),
             },
         }
     }
@@ -124,6 +183,31 @@ pub enum Modifier {
     Ctrl,
     Alt,
     Shift,
+}
+
+impl Modifier {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "ctrl" => Self::Ctrl,
+            "alt" => Self::Alt,
+            "shift" => Self::Shift,
+            _ => return None,
+        })
+    }
+
+    /// `ctrl+shift` to its parts: at least one, none twice.
+    pub fn parse_all(input: &str) -> Result<Vec<Self>, String> {
+        let unknown = || "Unknown keys to hold: use ctrl, alt or shift.".to_owned();
+        let mut modifiers = Vec::new();
+        for part in input.to_lowercase().split('+') {
+            let modifier = Self::parse(part.trim()).ok_or_else(unknown)?;
+            if modifiers.contains(&modifier) {
+                return Err(unknown());
+            }
+            modifiers.push(modifier);
+        }
+        Ok(modifiers)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,12 +247,7 @@ impl Keys {
         let key = parts.pop().and_then(parse_key).ok_or_else(unknown)?;
         let mut modifiers = Vec::new();
         for part in parts {
-            let modifier = match part {
-                "ctrl" => Modifier::Ctrl,
-                "alt" => Modifier::Alt,
-                "shift" => Modifier::Shift,
-                _ => return Err(unknown()),
-            };
+            let modifier = Modifier::parse(part).ok_or_else(unknown)?;
             if modifiers.contains(&modifier) {
                 return Err(unknown());
             }
@@ -200,8 +279,9 @@ fn parse_key(name: &str) -> Option<Key> {
             let first = chars.next()?;
             let rest = chars.as_str();
             if rest.is_empty() {
-                let known =
-                    first.is_ascii_lowercase() || first.is_ascii_digit() || "-=,./".contains(first);
+                let known = first.is_ascii_lowercase()
+                    || first.is_ascii_digit()
+                    || "-=,./;'[]\\`".contains(first);
                 return known.then_some(Key::Char(first));
             }
             let number: u8 = rest.parse().ok()?;
@@ -243,6 +323,11 @@ mod tests {
         for keys in ["", "ctrl", "win+r", "meta+l", "ctrl+ctrl+a", "a+b", "f13", "f0", "\u{e9}"] {
             assert!(Keys::parse(keys).is_err(), "{keys}");
         }
+        assert!(Keys::parse("ctrl+;").is_ok() && Keys::parse("alt+`").is_ok());
+        assert_eq!(Modifier::parse_all("Shift+ctrl"), Ok(vec![Modifier::Shift, Modifier::Ctrl]));
+        for held in ["", "a", "ctrl+a", "shift+shift", "win"] {
+            assert!(Modifier::parse_all(held).is_err(), "{held}");
+        }
     }
 
     #[test]
@@ -255,6 +340,27 @@ mod tests {
         assert!(!ok(json!({ "type": "click", "x": 1, "y": 2 })));
         assert!(!ok(json!({ "type": "run", "captureId": "a", "command": "calc" })));
         assert!(!ok(json!({ "type": "type", "captureId": "a", "text": "" })));
+        assert!(ok(
+            json!({ "type": "click", "captureId": "a", "x": 1, "y": 2, "hold": "Ctrl+Shift" })
+        ));
+        assert!(!ok(json!({ "type": "click", "captureId": "a", "x": 1, "y": 2, "hold": "win" })));
+        assert!(!ok(json!({ "type": "click", "captureId": "a", "x": 1, "y": 2, "hold": "" })));
+        assert!(!ok(json!({ "type": "move", "captureId": "a", "x": 1, "y": 2, "hold": "ctrl" })));
+        assert!(ok(json!({ "type": "triple_click", "captureId": "a", "x": 1, "y": 2 })));
+        assert!(ok(json!({ "type": "middle_click", "captureId": "a", "x": 1, "y": 2 })));
+        assert!(ok(
+            json!({ "type": "drag", "captureId": "a", "x": 1, "y": 2, "toX": 30, "toY": 2 })
+        ));
+        assert!(!ok(
+            json!({ "type": "drag", "captureId": "a", "x": 1, "y": 2, "toX": 1, "toY": 2 })
+        ));
+        assert!(!ok(json!({ "type": "drag", "captureId": "a", "x": 1, "y": 2 })));
+        assert!(ok(json!({ "type": "press", "captureId": "a", "keys": "tab", "times": 20 })));
+        assert!(!ok(json!({ "type": "press", "captureId": "a", "keys": "tab", "times": 0 })));
+        assert!(!ok(json!({ "type": "press", "captureId": "a", "keys": "tab", "times": 21 })));
+        assert!(ok(json!({
+            "type": "scroll", "captureId": "a", "x": 1, "y": 2, "direction": "left", "amount": 2
+        })));
         assert!(!ok(json!({
             "type": "scroll", "captureId": "a", "x": 1, "y": 2, "direction": "up", "amount": 21
         })));
@@ -271,7 +377,18 @@ mod tests {
     fn never_repeats_text() {
         let text = Action::Type { capture_id: "a".into(), text: "private".into() };
         assert_eq!(text.describe(), "type 7 characters");
-        let keys = Action::Press { capture_id: "a".into(), keys: "private".into() };
-        assert_eq!(keys.describe(), "press unknown keys");
+        let press =
+            |keys: &str, times| Action::Press { capture_id: "a".into(), keys: keys.into(), times };
+        assert_eq!(press("private", None).describe(), "press unknown keys");
+        assert_eq!(press("Tab", Some(3)).describe(), "press tab 3 times");
+        assert_eq!(press("tab", Some(1)).describe(), "press tab");
+        let click = |hold: &str| Action::Click {
+            capture_id: "a".into(),
+            x: 1,
+            y: 2,
+            hold: Some(hold.into()),
+        };
+        assert_eq!(click("private").describe(), "click at 1, 2");
+        assert_eq!(click("Shift").describe(), "shift click at 1, 2");
     }
 }

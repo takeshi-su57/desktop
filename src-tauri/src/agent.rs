@@ -8,7 +8,7 @@ use crate::{
     actions::{Action, looks_like_secret},
     api::{self, AgentError},
     controller::{Controller, Grant},
-    screen::{Capture, Frame},
+    screen::{Area, Frame},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,6 +26,13 @@ const MAX_ACTIONS: usize = 5;
 const MAX_FAILURES: usize = 4;
 const MAX_TASK: usize = 1500;
 const MAX_SAID: usize = 2000;
+
+/// Looks at a screen that does not come to rest, before it is taken as it is.
+const MAX_LOOKS: usize = 12;
+/// Told to the server's prompt with every step: this app knows the actions it
+/// marks with `v2` (drag, triple_click, middle_click, zoom, hold, times,
+/// scrolling sideways). An older app sends no such line.
+const KNOWS: &str = "Actions: v2";
 
 const STOPPED: &str = "Stopped.";
 
@@ -47,7 +54,8 @@ pub trait Stage: Send + Sync {
     /// Takes our own window away: the agent must not use it.
     fn clear(&self);
     fn restore(&self);
-    fn look(&self, display_id: u32) -> Result<(Capture, Frame), String>;
+    /// The display as it is now, or a part of it (see `screen::look`).
+    fn look(&self, display_id: u32, part: Option<Area>) -> Result<Frame, String>;
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -101,7 +109,8 @@ pub struct Agent {
     controller: Arc<Controller>,
     mind: Box<dyn Mind>,
     stage: Box<dyn Stage>,
-    /// How long the screen gets to react to what was done.
+    /// How long the screen gets to begin reacting to what was done. After
+    /// that the agent waits until it has come to rest (see `settled`).
     settle: Duration,
     on_change: OnChange,
 }
@@ -211,19 +220,22 @@ impl Agent {
         self.stage.clear();
         let mut news = String::new();
         let mut failures = 0;
+        // The part of the display the agent asked to see more closely, once.
+        let mut closer: Option<Area> = None;
         for number in 1..=MAX_STEPS {
-            self.rest(self.settle, &wanted);
             // First, so a display that came since has the sign before anything is done there.
             self.controller.renew_sign();
+            let seen = self.settled(display_id, closer.take(), &wanted);
             if !wanted() {
                 return end(Outcome::Stopped, STOPPED.to_owned());
             }
-            let (capture, frame) = match self.stage.look(display_id) {
+            let seen = seen.and_then(|frame| Ok((frame.capture(display_id)?, frame)));
+            let (capture, frame) = match seen {
                 Ok(seen) => seen,
                 Err(reason) => return end(Outcome::Failed, reason),
             };
             self.controller.saw(frame.clone());
-            let text = describe_step(number, &task, said, &capture, &news);
+            let text = describe_step(number, &task, said, &frame, &news);
             let reply = self.mind.decide(&text, &capture.image, &wanted);
             if !wanted() {
                 return end(Outcome::Stopped, STOPPED.to_owned());
@@ -244,7 +256,8 @@ impl Agent {
                     continue;
                 }
             };
-            let done = self.act(grant, display_id, &frame, actions, &wanted);
+            let done;
+            (done, closer) = self.act(grant, display_id, &frame, actions, &wanted);
             news = tell(&done);
             failures = if done.first().is_some_and(|done| done.error.is_none()) {
                 0
@@ -269,7 +282,35 @@ impl Agent {
         )
     }
 
-    /// Does the actions in turn, up to the first that fails.
+    /// The screen once it has come to rest: what the agent did may still be
+    /// loading, opening or unfolding, and a capture of that is half the truth.
+    /// A quiet screen costs a moment; one that never rests (a film, say) is
+    /// taken as it is after `MAX_LOOKS` looks (about 3 seconds).
+    fn settled(
+        &self,
+        display_id: u32,
+        part: Option<Area>,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Frame, String> {
+        self.rest(self.settle, wanted);
+        let mut frame = self.stage.look(display_id, part)?;
+        for _ in 1..MAX_LOOKS {
+            if !wanted() {
+                break;
+            }
+            self.rest(self.settle / 2, wanted);
+            let next = self.stage.look(display_id, part)?;
+            let resting = !frame.moving(&next);
+            frame = next;
+            if resting {
+                break;
+            }
+        }
+        Ok(frame)
+    }
+
+    /// Does the actions in turn, up to the first that fails. Also says which
+    /// part of the display the agent wants to see more closely next.
     fn act(
         &self,
         grant: Grant,
@@ -277,8 +318,9 @@ impl Agent {
         seen: &Frame,
         actions: Vec<Value>,
         wanted: &dyn Fn() -> bool,
-    ) -> Vec<Done> {
+    ) -> (Vec<Done>, Option<Area>) {
         let mut done = Vec::new();
+        let mut closer = None;
         for (index, value) in actions.into_iter().enumerate() {
             if index > 0 {
                 self.rest(self.settle / 4, wanted);
@@ -288,6 +330,14 @@ impl Agent {
                 Ok(Move::Wait(seconds)) => {
                     self.rest(Duration::from_secs(seconds), wanted);
                     (format!("wait {seconds} s"), Ok(()))
+                }
+                // Nothing is done on the computer: the next capture shows that part.
+                Ok(Move::Zoom { x, y, width, height }) => {
+                    closer = seen.part(x, y, width, height);
+                    let result = closer.map(|_| ()).ok_or_else(|| {
+                        "That part is not inside the capture, or smaller than 16 pixels.".to_owned()
+                    });
+                    (format!("zoom to {width} x {height} at {x}, {y}"), result)
                 }
                 Ok(Move::Act(action)) => {
                     // Deciding took seconds: what it decided on must still be there.
@@ -302,16 +352,23 @@ impl Agent {
             };
             let failed = result.is_err();
             done.push(Done { text, error: result.err() });
-            if failed {
+            // After a zoom the agent has to look first.
+            if failed || closer.is_some() {
                 break;
             }
         }
-        done
+        (done, closer)
     }
 
     fn still(&self, display_id: u32, seen: &Frame, action: &Action) -> Result<(), String> {
-        let (_, now) = self.stage.look(display_id)?;
-        if seen.changed(&now, action.point()) {
+        let now = self.stage.look(display_id, seen.part)?;
+        let points = action.points();
+        let changed = if points.is_empty() {
+            seen.changed(&now, None)
+        } else {
+            points.into_iter().any(|point| seen.changed(&now, Some(point)))
+        };
+        if changed {
             return Err("The screen changed since the capture: decide again.".to_owned());
         }
         Ok(())
@@ -356,14 +413,18 @@ fn describe_step(
     number: usize,
     task: &str,
     said: Option<&str>,
-    capture: &Capture,
+    frame: &Frame,
     news: &str,
 ) -> String {
     let mut text = format!("Step {number} of at most {MAX_STEPS}.\nTask: {task}");
     if let Some(said) = said {
         text += &format!("\nThe person says: {said}");
     }
-    text += &format!("\nCapture: {} x {} pixels.", capture.width, capture.height);
+    text += &format!("\nCapture: {} x {} pixels.", frame.width, frame.height);
+    if frame.part.is_some() {
+        text += " It shows only the part you zoomed to: points are pixels of this capture.";
+    }
+    text += &format!("\n{KNOWS}");
     if !news.is_empty() {
         text += &format!("\nSince the capture before:\n{news}");
     }
@@ -416,6 +477,13 @@ fn read_reply(reply: &str) -> Result<Reply, String> {
 
 enum Move {
     Wait(u64),
+    /// A rectangle of the capture to see more closely.
+    Zoom {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    },
     Act(Action),
 }
 
@@ -427,6 +495,23 @@ impl Move {
                 .filter(|seconds| (1..=10).contains(seconds))
                 .map(Self::Wait)
                 .ok_or("A wait is 1 to 10 whole seconds.".to_owned());
+        }
+        if value["type"] == "zoom" {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Zoom {
+                #[serde(rename = "type")]
+                _type: String,
+                x: u32,
+                y: u32,
+                width: u32,
+                height: u32,
+            }
+            return serde_json::from_value(value)
+                .map(|Zoom { x, y, width, height, .. }| Self::Zoom { x, y, width, height })
+                .map_err(|_| {
+                    "A zoom has x, y, width and height in pixels of the capture.".to_owned()
+                });
         }
         // Always the capture it was asked about, whatever it says itself.
         if let Some(fields) = value.as_object_mut() {
@@ -445,6 +530,10 @@ pub struct ServerMind {
 
 /// How long one step may take, with a node that has to start the agent first.
 const PATIENCE: Duration = Duration::from_secs(300);
+/// How often it looks for the answer: at first, and once the answer takes long.
+const EAGER: Duration = Duration::from_millis(300);
+const PATIENT: Duration = Duration::from_secs(1);
+const EAGER_FOR: Duration = Duration::from_secs(30);
 /// How long the server may be out of reach in between.
 const MAX_OUTAGE: Duration = Duration::from_secs(30);
 
@@ -471,7 +560,8 @@ impl Mind for ServerMind {
         let started = Instant::now();
         let mut heard = Instant::now();
         while wanted() {
-            thread::sleep(Duration::from_secs(1));
+            // Most answers come within seconds: ask often at first, so none waits for us.
+            thread::sleep(if started.elapsed() < EAGER_FOR { EAGER } else { PATIENT });
             let now = match api::read_agent(url, token, device) {
                 Ok(now) => now,
                 Err(AgentError::Failed(_)) if heard.elapsed() < MAX_OUTAGE => continue,
@@ -504,7 +594,6 @@ mod tests {
     use crate::{
         actions::Keys,
         input::{InputDriver, MouseButton},
-        screen::Area,
         sign::Sign,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -517,11 +606,22 @@ mod tests {
             lock(&self.0).push(format!("move {x} {y}"));
             Ok(())
         }
-        fn click(&mut self, _: MouseButton) -> Result<(), String> {
-            lock(&self.0).push("click".into());
+        fn location(&mut self) -> Result<(i32, i32), String> {
+            Ok((0, 0))
+        }
+        fn pass_by(&mut self, _: i32, _: i32) -> Result<(), String> {
             Ok(())
         }
-        fn scroll(&mut self, _: i32) -> Result<(), String> {
+        fn button(&mut self, _: MouseButton, down: bool) -> Result<(), String> {
+            if down {
+                lock(&self.0).push("click".into());
+            }
+            Ok(())
+        }
+        fn scroll(&mut self, _: i32, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn modifier(&mut self, _: crate::actions::Modifier, _: bool) -> Result<(), String> {
             Ok(())
         }
         fn type_char(&mut self, char: char) -> Result<(), String> {
@@ -568,6 +668,8 @@ mod tests {
     struct FakeStage {
         away: Arc<AtomicBool>,
         colours: Arc<Mutex<Vec<u8>>>,
+        /// The part every look asked for.
+        parts: Arc<Mutex<Vec<Option<Area>>>>,
     }
     impl Stage for FakeStage {
         fn clear(&self) {
@@ -576,25 +678,24 @@ mod tests {
         fn restore(&self) {
             self.away.store(false, Ordering::SeqCst);
         }
-        fn look(&self, display_id: u32) -> Result<(Capture, Frame), String> {
+        fn look(&self, _: u32, part: Option<Area>) -> Result<Frame, String> {
             let colour = lock(&self.colours).pop().unwrap_or(0);
-            let id = uuid::Uuid::new_v4().to_string();
-            let (width, height) = (100, 50);
-            Ok((
-                Capture { id: id.clone(), display_id, width, height, image: String::new() },
-                Frame {
-                    capture_id: id,
-                    taken_at: Instant::now(),
+            lock(&self.parts).push(part);
+            let screen = part.unwrap_or(Area { x: 0, y: 0, width: 100, height: 50 });
+            let (width, height) = (screen.width, screen.height);
+            Ok(Frame {
+                capture_id: uuid::Uuid::new_v4().to_string(),
+                taken_at: Instant::now(),
+                width,
+                height,
+                screen,
+                part,
+                picture: Arc::new(image::RgbImage::from_pixel(
                     width,
                     height,
-                    screen: Area { x: 0, y: 0, width, height },
-                    picture: Arc::new(image::RgbImage::from_pixel(
-                        width,
-                        height,
-                        image::Rgb([colour; 3]),
-                    )),
-                },
-            ))
+                    image::Rgb([colour; 3]),
+                )),
+            })
         }
     }
 
@@ -605,6 +706,7 @@ mod tests {
         asked: Log,
         away: Arc<AtomicBool>,
         colours: Arc<Mutex<Vec<u8>>>,
+        parts: Arc<Mutex<Vec<Option<Area>>>>,
     }
 
     fn world(answer: impl FnMut(usize, &str) -> Result<String, String> + Send + 'static) -> World {
@@ -617,6 +719,7 @@ mod tests {
         );
         let stage = FakeStage::default();
         let (away, colours) = (stage.away.clone(), stage.colours.clone());
+        let parts = stage.parts.clone();
         let mind = FakeMind { answer: Mutex::new(Box::new(answer)), asked: asked.clone() };
         let agent = Agent::new(
             controller.clone(),
@@ -625,7 +728,7 @@ mod tests {
             Duration::from_millis(1),
             Box::new(|_| {}),
         );
-        World { agent, controller, hands, asked, away, colours }
+        World { agent, controller, hands, asked, away, colours, parts }
     }
 
     fn order(text: &str) -> Order {
@@ -671,7 +774,7 @@ mod tests {
         assert_eq!(*lock(&w.hands), ["move 10 20", "click", "h", "i"]);
         let asked = lock(&w.asked);
         assert_eq!(asked[0], "forget");
-        assert!(asked[1].contains("Task: write hi\nCapture: 100 x 50 pixels."));
+        assert!(asked[1].contains("Task: write hi\nCapture: 100 x 50 pixels.\nActions: v2"));
         assert!(asked[2].contains("1. click at 10, 20: done\n2. type 2 characters: done"));
         assert!(!w.controller.state().allowed);
     }
@@ -700,12 +803,63 @@ mod tests {
         let w = world(|number, _| {
             Ok(if number == 2 { CLICK } else { r#"{"say":"","status":"ask"}"# }.to_owned())
         });
-        // Taken from the end: the first capture is black, the look before the click white.
-        *lock(&w.colours) = vec![255, 0];
+        // Taken from the end: the screen rests in black for the capture (two
+        // looks), and the look before the click is white.
+        *lock(&w.colours) = vec![255, 0, 0];
         w.agent.start(&order("click")).unwrap();
         w.end();
         assert!(lock(&w.hands).is_empty());
         assert!(lock(&w.asked)[2].contains("The screen changed"));
+    }
+
+    #[test]
+    fn captures_the_screen_once_it_has_come_to_rest() {
+        let w = world(|_, _| Ok(r#"{"say":"","status":"done"}"#.to_owned()));
+        // Taken from the end: something is still opening for two looks.
+        *lock(&w.colours) = vec![200, 200, 100, 0];
+        w.agent.start(&order("look")).unwrap();
+        w.end();
+        assert_eq!(lock(&w.parts).len(), 4);
+
+        // A screen that never rests is taken as it is, and the agent goes on.
+        let w = world(|_, _| Ok(r#"{"say":"","status":"done"}"#.to_owned()));
+        *lock(&w.colours) = (0..40).map(|look| if look % 2 == 0 { 0 } else { 255 }).collect();
+        w.agent.start(&order("look")).unwrap();
+        assert_eq!(w.end().outcome, Outcome::Done);
+        assert_eq!(lock(&w.parts).len(), MAX_LOOKS);
+    }
+
+    #[test]
+    fn looks_closer_at_a_part_and_acts_on_what_it_sees_there() {
+        let w = world(|number, text| {
+            Ok(match number {
+                2 => r#"{"say":"I look closer.","actions":[{"type":"zoom","x":50,"y":20,"width":40,"height":20},{"type":"click","x":1,"y":1}]}"#,
+                3 => {
+                    assert!(text.contains("Capture: 40 x 20 pixels. It shows only the part"));
+                    assert!(text.contains("1. zoom to 40 x 20 at 50, 20: done"), "{text}");
+                    r#"{"say":"I click it.","actions":[{"type":"click","x":10,"y":5}]}"#
+                }
+                4 => {
+                    assert!(text.contains("Capture: 100 x 50 pixels.\nActions"), "{text}");
+                    r#"{"say":"","actions":[{"type":"zoom","x":90,"y":20,"width":40,"height":20}]}"#
+                }
+                _ => {
+                    assert!(text.contains("not inside the capture"), "{text}");
+                    r#"{"say":"Done.","status":"done"}"#
+                }
+            }
+            .to_owned())
+        });
+        w.agent.start(&order("click the small thing")).unwrap();
+        assert_eq!(w.end().outcome, Outcome::Done);
+        // The click after the zoom was not done; the one decided on the part lands in it.
+        assert_eq!(*lock(&w.hands), ["move 60 25", "click"]);
+        let part = Some(Area { x: 50, y: 20, width: 40, height: 20 });
+        let parts = lock(&w.parts);
+        // Two looks until the screen rests, and one before the click, all at that part.
+        assert_eq!(parts[..2], [None, None]);
+        assert_eq!(parts[2..5], [part, part, part]);
+        assert!(parts[5..].iter().all(Option::is_none));
     }
 
     #[test]
@@ -762,6 +916,15 @@ mod tests {
         assert!(matches!(parse(serde_json::json!({"type":"wait","seconds":3})), Ok(Move::Wait(3))));
         assert!(parse(serde_json::json!({"type":"wait","seconds":60})).is_err());
         assert!(parse(serde_json::json!({"type":"run","command":"calc"})).is_err());
+        assert!(matches!(
+            parse(serde_json::json!({"type":"zoom","x":1,"y":2,"width":30,"height":40})),
+            Ok(Move::Zoom { x: 1, y: 2, width: 30, height: 40 })
+        ));
+        assert!(parse(serde_json::json!({"type":"zoom","x":1,"y":2})).is_err());
+        assert!(
+            parse(serde_json::json!({"type":"zoom","x":1,"y":2,"width":3,"height":4,"to":1}))
+                .is_err()
+        );
         let Ok(Move::Act(action)) =
             parse(serde_json::json!({"type":"type","text":"x","captureId":"other"}))
         else {

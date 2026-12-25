@@ -7,6 +7,10 @@
 - The agent's actions are described to the model in the server's repository
   (`scripts/research-session/lib/desktop.mjs`). A new action goes into the
   app first: an app must not get an answer it does not know.
+- Timing of the hands is `Pace` in `controller.rs`, and tests run with none. Whatever presses a
+  button or holds a key lets it go on every path, errors and stops included. A new action the
+  model may use is announced by the `Actions: vN` line of a step (`KNOWS` in `agent.rs`): raise
+  it when the server's prompt must know that the app has the action.
 - New window-to-core calls: a command in `src-tauri/src/lib.rs`, its types in `src/api.ts`. Commands
   that wait or take long are `#[tauri::command(async)]`, or they freeze the window.
 - No Rust on the machine? `scripts/linux.sh <command>` runs anything in a container with a virtual

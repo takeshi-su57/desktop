@@ -8,7 +8,7 @@ import { chromium } from 'playwright-core';
 import { openApp } from './webview.mjs';
 
 const TARGET = `
-  <body style="margin:0;height:5000px">
+  <body style="margin:0;height:5000px;width:300vw">
     <textarea spellcheck="false" style="position:fixed;left:25vw;top:25vh;width:50vw;height:50vh"></textarea>
   </body>`;
 
@@ -92,7 +92,11 @@ test('sees the screen, and controls it only while allowed', { timeout: 300_000 }
   // The pointer lands where the capture said it would (2 px for rounding).
   const size = await target.evaluate(() => {
     window.at = null;
-    addEventListener('mousemove', (e) => (window.at = [e.screenX, e.screenY]));
+    addEventListener('mousemove', (e) => {
+      window.at = [e.screenX, e.screenY];
+      // Where the page begins on the screen: the browser has bars of its own.
+      window.shift = [e.screenX - e.clientX, e.screenY - e.clientY];
+    });
     return [screen.width, screen.height];
   });
   // A browser's first start can take long: go on once it notices the mouse.
@@ -145,9 +149,80 @@ test('sees the screen, and controls it only while allowed', { timeout: 300_000 }
   await act({ type: 'press', captureId, keys: 'backspace' });
   await eventually(value, '');
 
+  // The same keys several times: three letters go, one stays.
+  await act({ type: 'type', captureId, text: 'abcd' });
+  await eventually(value, 'abcd');
+  await act({ type: 'press', captureId, keys: 'backspace', times: 3 });
+  await eventually(value, 'a');
+
+  // Three clicks select the line, so typing replaces it.
+  await act({ type: 'type', captureId, text: ' whole line' });
+  await eventually(value, 'a whole line');
+  const line = await target.evaluate(() => {
+    const box = document.querySelector('textarea').getBoundingClientRect();
+    const [x, y] = window.shift;
+    return [(box.left + 30 + x) / screen.width, (box.top + 10 + y) / screen.height];
+  });
+  await act({ type: 'triple_click', ...at(...line) });
+  await eventually(
+    () =>
+      target.evaluate(() => {
+        const field = document.querySelector('textarea');
+        return `${field.selectionStart}-${field.selectionEnd}`;
+      }),
+    '0-12',
+  );
+  await act({ type: 'type', captureId, text: 'new' });
+  await eventually(value, 'new');
+
+  // Buttons and held keys arrive as a person's would.
+  await target.evaluate(() => {
+    window.events = [];
+    addEventListener('click', (e) => window.events.push(`click ${e.ctrlKey} ${e.shiftKey}`));
+    addEventListener('auxclick', (e) => {
+      e.preventDefault();
+      window.events.push(`aux ${e.button}`);
+    });
+    addEventListener('mousedown', (e) => e.button === 1 && e.preventDefault());
+  });
+  await act({ type: 'click', ...at(0.1, 0.5), hold: 'ctrl+shift' });
+  await eventually(() => target.evaluate(() => window.events.join()), 'click true true');
+  // Elsewhere, or the two would be a double click.
+  await act({ type: 'click', ...at(0.15, 0.7) });
+  await eventually(
+    () => target.evaluate(() => window.events.join()),
+    'click true true,click false false',
+  );
+  await act({ type: 'middle_click', ...at(0.1, 0.5) });
+  await eventually(
+    () => target.evaluate(() => window.events.join()),
+    'click true true,click false false,aux 1',
+  );
+
+  // A drag: the button goes down at one place, travels, and comes up at the other.
+  await target.evaluate(() => {
+    window.drag = { moves: 0 };
+    addEventListener('mousedown', (e) => (window.drag.down = [e.screenX, e.screenY]));
+    addEventListener('mousemove', (e) => {
+      if (e.buttons === 1 && window.drag.down && !window.drag.up) window.drag.moves += 1;
+    });
+    addEventListener('mouseup', (e) => (window.drag.up = [e.screenX, e.screenY]));
+  });
+  const [from, to] = [at(0.1, 0.4), at(0.2, 0.8)];
+  await act({ type: 'drag', ...from, toX: to.x, toY: to.y });
+  await eventually(() => target.evaluate(() => Boolean(window.drag.up)), true);
+  const drag = await target.evaluate(() => window.drag);
+  const near = ([x, y], fx, fy) =>
+    Math.abs(x - size[0] * fx) <= 2 && Math.abs(y - size[1] * fy) <= 2;
+  assert.ok(near(drag.down, 0.1, 0.4) && near(drag.up, 0.2, 0.8), JSON.stringify(drag));
+  assert.ok(drag.moves >= 3, JSON.stringify(drag));
+  assert.match(await refusal({ type: 'drag', ...from, toX: width, toY: 5 }), /outside the capture/);
+
   // Beside the text field, and below the browser's own bars.
   await act({ type: 'scroll', ...at(0.1, 0.6), direction: 'down', amount: 3 });
   await eventually(() => target.evaluate(() => scrollY > 50), true);
+  await act({ type: 'scroll', ...at(0.1, 0.6), direction: 'right', amount: 3 });
+  await eventually(() => target.evaluate(() => scrollX > 50), true);
 
   // The stop keys, pressed as real keys while another program is in front.
   await act({ type: 'press', captureId, keys: 'ctrl+shift+f12' });
