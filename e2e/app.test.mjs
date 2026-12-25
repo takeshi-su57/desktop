@@ -154,14 +154,18 @@ test('sees the screen, and controls it only while allowed', { timeout: 300_000 }
   // Three clicks select the line, so typing replaces it.
   await act({ type: 'type', captureId, text: ' whole line' });
   await eventually(value, 'a whole line');
-  await act({ type: 'triple_click', ...at(0.3, 0.26) });
+  const line = await target.evaluate(() => {
+    const box = document.querySelector('textarea').getBoundingClientRect();
+    return [(box.left + 30) / innerWidth, (box.top + 10) / innerHeight];
+  });
+  await act({ type: 'triple_click', ...at(...line) });
   await eventually(
     () =>
       target.evaluate(() => {
         const field = document.querySelector('textarea');
-        return field.selectionStart === 0 && field.selectionEnd > 5;
+        return `${field.selectionStart}-${field.selectionEnd}`;
       }),
-    true,
+    '0-12',
   );
   await act({ type: 'type', captureId, text: 'new' });
   await eventually(value, 'new');
