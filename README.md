@@ -131,16 +131,14 @@ Programs that wait for the pointer to arrive (menus, hover, drag and drop) then
 react as they do for a person, and whoever sits at the computer can follow.
 What goes down always comes up again, also when a stop ends a drag half way.
 
-| Action                                   | Fields besides `captureId`                           |
-| ---------------------------------------- | ---------------------------------------------------- |
-| `move`, `double_click`, `triple_click`,  | `x`, `y`                                             |
-| `right_click`, `middle_click`            |                                                      |
-| `click`                                  | `x`, `y`, and `hold` (`ctrl`, `shift`, `ctrl+shift`) |
-| `drag`                                   | `x`, `y`, `toX`, `toY`                               |
-| `scroll`                                 | `x`, `y`, `direction` (up, down, left, right),       |
-|                                          | `amount` (1 to 20 notches)                           |
-| `type`                                   | `text` (at most 2000 characters)                     |
-| `press`                                  | `keys` (`ctrl+l`), and `times` (1 to 20)             |
+| Action                                                                | Fields besides `captureId`                                                |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `move`, `double_click`, `triple_click`, `right_click`, `middle_click` | `x`, `y`                                                                  |
+| `click`                                                               | `x`, `y`, and `hold` (`ctrl`, `shift`, `ctrl+shift`)                      |
+| `drag`                                                                | `x`, `y`, `toX`, `toY`                                                    |
+| `scroll`                                                              | `x`, `y`, `direction` (up, down, left, right), `amount` (1 to 20 notches) |
+| `type`                                                                | `text` (at most 2000 characters)                                          |
+| `press`                                                               | `keys` (`ctrl+l`), and `times` (1 to 20)                                  |
 
 The agent has two more, which touch nothing: `wait`, and `zoom` (below).
 
