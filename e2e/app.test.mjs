@@ -92,7 +92,11 @@ test('sees the screen, and controls it only while allowed', { timeout: 300_000 }
   // The pointer lands where the capture said it would (2 px for rounding).
   const size = await target.evaluate(() => {
     window.at = null;
-    addEventListener('mousemove', (e) => (window.at = [e.screenX, e.screenY]));
+    addEventListener('mousemove', (e) => {
+      window.at = [e.screenX, e.screenY];
+      // Where the page begins on the screen: the browser has bars of its own.
+      window.shift = [e.screenX - e.clientX, e.screenY - e.clientY];
+    });
     return [screen.width, screen.height];
   });
   // A browser's first start can take long: go on once it notices the mouse.
@@ -156,7 +160,8 @@ test('sees the screen, and controls it only while allowed', { timeout: 300_000 }
   await eventually(value, 'a whole line');
   const line = await target.evaluate(() => {
     const box = document.querySelector('textarea').getBoundingClientRect();
-    return [(box.left + 30) / innerWidth, (box.top + 10) / innerHeight];
+    const [x, y] = window.shift;
+    return [(box.left + 30 + x) / screen.width, (box.top + 10 + y) / screen.height];
   });
   await act({ type: 'triple_click', ...at(...line) });
   await eventually(
