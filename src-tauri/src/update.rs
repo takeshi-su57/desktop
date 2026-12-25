@@ -518,10 +518,19 @@ mod tests {
         fn move_to(&mut self, _: i32, _: i32) -> Result<(), String> {
             Ok(())
         }
-        fn click(&mut self, _: MouseButton) -> Result<(), String> {
+        fn location(&mut self) -> Result<(i32, i32), String> {
+            Ok((0, 0))
+        }
+        fn pass_by(&mut self, _: i32, _: i32) -> Result<(), String> {
             Ok(())
         }
-        fn scroll(&mut self, _: i32) -> Result<(), String> {
+        fn button(&mut self, _: MouseButton, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn scroll(&mut self, _: i32, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn modifier(&mut self, _: crate::actions::Modifier, _: bool) -> Result<(), String> {
             Ok(())
         }
         fn type_char(&mut self, _: char) -> Result<(), String> {

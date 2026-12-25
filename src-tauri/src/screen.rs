@@ -11,6 +11,8 @@ const MAX_SIDE: u32 = 1568;
 const JPEG_QUALITY: u8 = 80;
 /// Half the side of the square around a point that must still look the same.
 const NEAR: u32 = 24;
+/// The smallest side, in capture pixels, of a part to look at more closely.
+const SMALLEST_PART: u32 = 16;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct DisplayInfo {
@@ -39,8 +41,11 @@ pub struct Frame {
     pub taken_at: Instant,
     pub width: u32,
     pub height: u32,
-    /// The display in physical desktop pixels.
+    /// What the picture shows, in physical desktop pixels: the display, or
+    /// the part of it that was asked for.
     pub screen: Area,
+    /// The part that was asked for, when it is not the whole display.
+    pub part: Option<Area>,
     pub picture: Arc<RgbImage>,
 }
 
@@ -50,6 +55,19 @@ pub struct Area {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+}
+
+impl Area {
+    /// Where `part` begins in this area, when all of it is inside.
+    fn inside(&self, part: &Self) -> Option<(u32, u32)> {
+        let left = u32::try_from(part.x.checked_sub(self.x)?).ok()?;
+        let top = u32::try_from(part.y.checked_sub(self.y)?).ok()?;
+        let fits = part.width > 0
+            && part.height > 0
+            && left.checked_add(part.width)? <= self.width
+            && top.checked_add(part.height)? <= self.height;
+        fits.then_some((left, top))
+    }
 }
 
 impl Frame {
@@ -66,6 +84,64 @@ impl Frame {
             self.screen.x + scale(x, self.width, self.screen.width)?,
             self.screen.y + scale(y, self.height, self.screen.height)?,
         ))
+    }
+
+    /// The screen under a rectangle of the capture, to look at it more closely.
+    /// None when it is not inside the capture, or too small to show.
+    pub fn part(&self, x: u32, y: u32, width: u32, height: u32) -> Option<Area> {
+        let (right, bottom) = (x.checked_add(width)?, y.checked_add(height)?);
+        if width < SMALLEST_PART || height < SMALLEST_PART {
+            return None;
+        }
+        if right > self.width || bottom > self.height {
+            return None;
+        }
+        let scale = |at: u32, from: u32, to: u32| {
+            u32::try_from(u64::from(at) * u64::from(to) / u64::from(from)).ok()
+        };
+        let (left, top) =
+            (scale(x, self.width, self.screen.width)?, scale(y, self.height, self.screen.height)?);
+        let (right, bottom) = (
+            scale(right, self.width, self.screen.width)?,
+            scale(bottom, self.height, self.screen.height)?,
+        );
+        Some(Area {
+            x: self.screen.x + i32::try_from(left).ok()?,
+            y: self.screen.y + i32::try_from(top).ok()?,
+            width: (right - left).max(1),
+            height: (bottom - top).max(1),
+        })
+    }
+
+    /// Whether something on the screen is still on its way between this
+    /// picture and `now`: a page that loads, a window that opens, a menu that
+    /// unfolds. Much finer than `changed`, and still blind to a blinking
+    /// cursor or a clock.
+    pub fn moving(&self, now: &Self) -> bool {
+        if (self.width, self.height, self.screen) != (now.width, now.height, now.screen) {
+            return true;
+        }
+        let (mut seen, mut different) = (0_u64, 0_u64);
+        // Every second pixel either way says the same and takes a quarter of the time.
+        for y in (0..self.height).step_by(2) {
+            for x in (0..self.width).step_by(2) {
+                let (a, b) = (self.picture.get_pixel(x, y), now.picture.get_pixel(x, y));
+                seen += 1;
+                different += u64::from(a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 40));
+            }
+        }
+        different * 200 > seen
+    }
+
+    /// The picture for the window or the agent.
+    pub fn capture(&self, display_id: u32) -> Result<Capture, String> {
+        Ok(Capture {
+            id: self.capture_id.clone(),
+            display_id,
+            width: self.width,
+            height: self.height,
+            image: encode(&self.picture, JPEG_QUALITY)?,
+        })
     }
 
     /// Whether `now` shows something else: around a point, or anywhere when
@@ -114,15 +190,25 @@ pub fn list_displays() -> Result<Vec<DisplayInfo>, String> {
         .collect()
 }
 
-pub fn capture(display_id: u32) -> Result<(Capture, Frame), String> {
-    let (screen, taken_at, picture) = take(display_id, MAX_SIDE)?;
-    let image = encode(&picture, JPEG_QUALITY)?;
-    let id = uuid::Uuid::new_v4().to_string();
+/// The display as it is now, or a `part` of it (in physical desktop pixels),
+/// which then fills the picture. Not yet a JPEG: see `Frame::capture`.
+pub fn look(display_id: u32, part: Option<Area>) -> Result<Frame, String> {
+    let (screen, taken_at, picture) = take(display_id, MAX_SIDE, part)?;
     let (width, height) = picture.dimensions();
-    Ok((
-        Capture { id: id.clone(), display_id, width, height, image },
-        Frame { capture_id: id, taken_at, width, height, screen, picture: Arc::new(picture) },
-    ))
+    Ok(Frame {
+        capture_id: uuid::Uuid::new_v4().to_string(),
+        taken_at,
+        width,
+        height,
+        screen,
+        part,
+        picture: Arc::new(picture),
+    })
+}
+
+pub fn capture(display_id: u32) -> Result<(Capture, Frame), String> {
+    let frame = look(display_id, None)?;
+    Ok((frame.capture(display_id)?, frame))
 }
 
 /// Longest side of what the device room sees: enough to follow, cheap to send.
@@ -139,13 +225,17 @@ pub struct Preview {
 }
 
 pub fn preview(display_id: u32) -> Result<Preview, String> {
-    let (_, _, picture) = take(display_id, PREVIEW_SIDE)?;
+    let (_, _, picture) = take(display_id, PREVIEW_SIDE, None)?;
     let (width, height) = picture.dimensions();
     Ok(Preview { width, height, image: encode(&picture, PREVIEW_QUALITY)? })
 }
 
-/// The display as it is now, no larger than `side` either way.
-fn take(display_id: u32, side: u32) -> Result<(Area, Instant, RgbImage), String> {
+/// The display as it is now, or a part of it, no larger than `side` either way.
+fn take(
+    display_id: u32,
+    side: u32,
+    part: Option<Area>,
+) -> Result<(Area, Instant, RgbImage), String> {
     let monitor = Monitor::all()
         .map_err(failed)?
         .into_iter()
@@ -154,11 +244,21 @@ fn take(display_id: u32, side: u32) -> Result<(Area, Instant, RgbImage), String>
     let (x, y) = origin(&monitor)?;
     let taken_at = Instant::now();
     let shot = monitor.capture_image().map_err(failed)?;
-    let screen = Area { x, y, width: shot.width(), height: shot.height() };
-    if screen.width == 0 || screen.height == 0 {
+    let display = Area { x, y, width: shot.width(), height: shot.height() };
+    if display.width == 0 || display.height == 0 {
         return Err("The screen could not be read: the picture is empty.".to_owned());
     }
     let mut picture = DynamicImage::ImageRgba8(shot);
+    let screen = match part {
+        None => display,
+        Some(part) => {
+            let (left, top) = display
+                .inside(&part)
+                .ok_or("That part is not on the display any more: look at all of it again.")?;
+            picture = picture.crop_imm(left, top, part.width, part.height);
+            part
+        }
+    };
     if screen.width.max(screen.height) > side {
         picture = picture.resize(side, side, FilterType::Triangle);
     }
@@ -198,6 +298,7 @@ mod tests {
             height: 882,
             // A 4K display left of the main one.
             screen: Area { x: -3840, y: 100, width: 3840, height: 2160 },
+            part: None,
             picture: Arc::default(),
         };
         assert_eq!(frame.to_screen(0, 0), Some((-3839, 101)));
@@ -205,6 +306,21 @@ mod tests {
         assert_eq!(frame.to_screen(1567, 881), Some((-2, 2258)));
         assert_eq!(frame.to_screen(1568, 0), None);
         assert_eq!(frame.to_screen(0, 882), None);
+
+        // A part of it, to look at more closely, and a point in the picture of that part.
+        let part = Area { x: -1920, y: 1180, width: 960, height: 538 };
+        assert_eq!(frame.part(784, 441, 392, 220), Some(part));
+        assert_eq!(frame.screen.inside(&part), Some((1920, 1080)));
+        let closer =
+            Frame { width: 960, height: 538, screen: part, part: Some(part), ..frame.clone() };
+        assert_eq!(closer.to_screen(0, 0), Some((-1920, 1180)));
+        assert_eq!(closer.to_screen(959, 537), Some((-961, 1717)));
+        assert_eq!(frame.part(0, 0, 1568, 882), Some(frame.screen));
+        for (x, y, width, height) in [(0, 0, 1569, 10), (1560, 0, 16, 16), (0, 0, 15, 100)] {
+            assert_eq!(frame.part(x, y, width, height), None);
+        }
+        let beside = Area { x: -100, y: 100, width: 200, height: 100 };
+        assert_eq!(frame.screen.inside(&beside), None);
     }
 
     #[test]
@@ -215,6 +331,7 @@ mod tests {
             width: 400,
             height: 300,
             screen: Area { x: 0, y: 0, width: 400, height: 300 },
+            part: None,
             picture: Arc::new(RgbImage::from_fn(400, 300, |x, y| {
                 image::Rgb([if paint(x, y) { 255 } else { 0 }; 3])
             })),
@@ -227,5 +344,11 @@ mod tests {
         assert!(!popup.changed(&empty, Some((50, 50))));
         assert!(!popup.changed(&empty, None));
         assert!(dialog.changed(&empty, None));
+
+        // Whether it is still on its way is asked much finer.
+        let cursor = shot(&|x, y| x == 200 && (100..120).contains(&y));
+        let menu = shot(&|x, y| x < 60 && y < 40);
+        assert!(!empty.moving(&empty) && !empty.moving(&cursor));
+        assert!(empty.moving(&menu) && empty.moving(&popup));
     }
 }

@@ -10,17 +10,26 @@ const BORROWED_KEY_PAUSE: Duration = Duration::from_millis(40);
 pub enum MouseButton {
     Left,
     Right,
+    Middle,
 }
 
 /// Points are physical pixels on the whole desktop.
 pub trait InputDriver: Send {
+    /// Where the pointer is now.
+    fn location(&mut self) -> Result<(i32, i32), String>;
     /// Moves the pointer and fails when it did not get there.
     fn move_to(&mut self, x: i32, y: i32) -> Result<(), String>;
-    fn click(&mut self, button: MouseButton) -> Result<(), String>;
-    /// Wheel notches; positive is down.
-    fn scroll(&mut self, notches: i32) -> Result<(), String>;
+    /// A point on the way to another: moves without looking whether it arrived.
+    /// Never followed by a click; the way ends with `move_to`.
+    fn pass_by(&mut self, x: i32, y: i32) -> Result<(), String>;
+    /// Presses a button down, or lets it go. Whoever presses must let go.
+    fn button(&mut self, button: MouseButton, down: bool) -> Result<(), String>;
+    /// Wheel notches; positive is down, or right when `sideways`.
+    fn scroll(&mut self, notches: i32, sideways: bool) -> Result<(), String>;
     fn type_char(&mut self, char: char) -> Result<(), String>;
     fn press(&mut self, keys: &Keys) -> Result<(), String>;
+    /// Holds a modifier down, or lets it go. Whoever holds must let go.
+    fn modifier(&mut self, modifier: Modifier, down: bool) -> Result<(), String>;
 }
 
 /// The driver, or the reason this computer cannot be controlled.
@@ -42,7 +51,23 @@ fn failed(err: enigo::InputError) -> String {
     format!("The computer refused the input: {err}")
 }
 
+fn native_modifier(modifier: Modifier) -> enigo::Key {
+    match modifier {
+        Modifier::Ctrl => enigo::Key::Control,
+        Modifier::Alt => enigo::Key::Alt,
+        Modifier::Shift => enigo::Key::Shift,
+    }
+}
+
+fn press_or_release(down: bool) -> Direction {
+    if down { Direction::Press } else { Direction::Release }
+}
+
 impl InputDriver for Native {
+    fn location(&mut self) -> Result<(i32, i32), String> {
+        self.0.location().map_err(failed)
+    }
+
     fn move_to(&mut self, x: i32, y: i32) -> Result<(), String> {
         set_pointer(&mut self.0, x, y)?;
         // A click in the wrong place is worse than none, so look where the pointer is.
@@ -53,16 +78,26 @@ impl InputDriver for Native {
         Ok(())
     }
 
-    fn click(&mut self, button: MouseButton) -> Result<(), String> {
+    fn pass_by(&mut self, x: i32, y: i32) -> Result<(), String> {
+        set_pointer(&mut self.0, x, y)
+    }
+
+    fn button(&mut self, button: MouseButton, down: bool) -> Result<(), String> {
         let button = match button {
             MouseButton::Left => Button::Left,
             MouseButton::Right => Button::Right,
+            MouseButton::Middle => Button::Middle,
         };
-        self.0.button(button, Direction::Click).map_err(failed)
+        self.0.button(button, press_or_release(down)).map_err(failed)
     }
 
-    fn scroll(&mut self, notches: i32) -> Result<(), String> {
-        self.0.scroll(notches, Axis::Vertical).map_err(failed)
+    fn scroll(&mut self, notches: i32, sideways: bool) -> Result<(), String> {
+        let axis = if sideways { Axis::Horizontal } else { Axis::Vertical };
+        self.0.scroll(notches, axis).map_err(failed)
+    }
+
+    fn modifier(&mut self, modifier: Modifier, down: bool) -> Result<(), String> {
+        self.0.key(native_modifier(modifier), press_or_release(down)).map_err(failed)
     }
 
     fn type_char(&mut self, char: char) -> Result<(), String> {
@@ -85,11 +120,7 @@ impl InputDriver for Native {
         let mut result = Ok(());
         let mut held = Vec::new();
         for modifier in &keys.modifiers {
-            let key = match modifier {
-                Modifier::Ctrl => enigo::Key::Control,
-                Modifier::Alt => enigo::Key::Alt,
-                Modifier::Shift => enigo::Key::Shift,
-            };
+            let key = native_modifier(*modifier);
             held.push(key);
             result = result.and_then(|()| self.0.key(key, Direction::Press));
         }

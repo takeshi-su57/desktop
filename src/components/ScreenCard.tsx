@@ -6,7 +6,9 @@ import { Button, Card, ErrorText, inputClass } from './ui';
 const POINT_ACTIONS = [
   ['click', 'Click'],
   ['double_click', 'Double-click'],
+  ['triple_click', 'Triple-click'],
   ['right_click', 'Right-click'],
+  ['middle_click', 'Middle-click'],
   ['move', 'Move only'],
 ] as const;
 

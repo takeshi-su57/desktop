@@ -8,7 +8,9 @@ same inside web pages; this app is for everything outside the browser.
 Today it can:
 
 - capture any display,
-- click, double-click, right-click, move, scroll, type and press keys on it,
+- click (also double, triple, right, middle, and with Ctrl, Alt or Shift held),
+  drag, move, scroll in four directions, type and press keys on it, with a
+  pointer that travels as a hand moves it,
   only while **Allow control** is on (off at every start;
   <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F12</kbd> stops it from anywhere),
 - show a sign on every display while control is on: an amber frame and a label
@@ -122,6 +124,26 @@ scripts/              the version, the update manifest, the Linux container
 3. The controller checks the switch, the capture, the limits and the action,
    moves the pointer, checks that it arrived, and only then clicks.
 
+The hands move as a person's do (`Pace` in `controller.rs`): the pointer travels
+to its point in at most 160 ms instead of jumping, a button stays down for a
+moment, the wheel turns notch by notch, and a drag passes points on its way.
+Programs that wait for the pointer to arrive (menus, hover, drag and drop) then
+react as they do for a person, and whoever sits at the computer can follow.
+What goes down always comes up again, also when a stop ends a drag half way.
+
+| Action                                   | Fields besides `captureId`                           |
+| ---------------------------------------- | ---------------------------------------------------- |
+| `move`, `double_click`, `triple_click`,  | `x`, `y`                                             |
+| `right_click`, `middle_click`            |                                                      |
+| `click`                                  | `x`, `y`, and `hold` (`ctrl`, `shift`, `ctrl+shift`) |
+| `drag`                                   | `x`, `y`, `toX`, `toY`                               |
+| `scroll`                                 | `x`, `y`, `direction` (up, down, left, right),       |
+|                                          | `amount` (1 to 20 notches)                           |
+| `type`                                   | `text` (at most 2000 characters)                     |
+| `press`                                  | `keys` (`ctrl+l`), and `times` (1 to 20)             |
+
+The agent has two more, which touch nothing: `wait`, and `zoom` (below).
+
 A new action is added in `actions.rs` first, then in `controller.rs` and
 `src/api.ts`, with a case in the Rust tests and in `e2e/`.
 
@@ -129,13 +151,23 @@ A new action is added in `actions.rs` first, then in `controller.rs` and
 
 1. You write a task, tick the box that lets captures go to the server, and press
    **Start**. The window hides, and the sign says that the agent is at work.
-2. Every step, the app captures the display and sends it with the task and the result
-   of the last actions (`askRoleChat`, kind `desktop`). It reads `roleChat` every
-   second until the answer is there.
+2. Every step, the app waits until the screen has come to rest: it looks again and
+   again until two looks show the same (a quiet screen costs about half a second, a
+   page that loads gets up to 3 seconds). It sends that capture with the task and the
+   result of the last actions (`askRoleChat`, kind `desktop`), and reads `roleChat`
+   every 0.3 seconds, later every second, until the answer is there.
 3. The answer is one JSON object: up to 5 actions, or `done`, or `ask`. The app checks
    that the screen still looks the same, and runs the actions through the controller.
+   A `zoom` action (`x`, `y`, `width`, `height` in the capture) does nothing on the
+   computer: the next capture shows only that part, as sharp as the display is, for
+   small text and small buttons. Actions decided on it are placed inside that part.
 4. On `done`, `ask`, a stop or a problem, control goes off and the window comes back.
    You can answer in the same conversation, or start a new task.
+
+Every step says `Actions: v2`: the server's prompt lets the model use `drag`,
+`triple_click`, `middle_click`, `zoom`, `hold`, `times` and scrolling sideways only
+when it sees that line, so a new server never asks an older app for an action it does
+not know.
 
 Each computer has its own conversation: the app sends its device id (the one it shares
 with the room) with every question. A server from before conversations per computer

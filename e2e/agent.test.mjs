@@ -68,6 +68,20 @@ test('the agent works on a task, and the person can stop it', { timeout: 300_000
 
   think = (text) => {
     const [, width, height] = /Capture: (\d+) x (\d+) pixels/.exec(text).map(Number);
+    // First a closer look at the middle of the screen, then the click in that picture.
+    if (!text.includes('zoom to') && !text.includes('click at'))
+      return json({
+        say: 'I look closer.',
+        actions: [
+          {
+            type: 'zoom',
+            x: Math.round(width / 4),
+            y: Math.round(height / 4),
+            width: Math.round(width / 2),
+            height: Math.round(height / 2),
+          },
+        ],
+      });
     if (!text.includes('click at'))
       return json({
         say: 'I write it into the field.',
@@ -92,7 +106,11 @@ test('the agent works on a task, and the person can stop it', { timeout: 300_000
     'Hello from the agent',
   );
   assert.match(asked[0], /^Step 1 of at most 40\.\nTask: Write hello into the field\n/);
-  assert.match(asked[1], /1\. click at \d+, \d+: done\n2\. type 20 characters: done/);
+  assert.match(asked[0], /\nActions: v2\n?/);
+  assert.match(asked[1], /It shows only the part you zoomed to/);
+  assert.match(asked[1], /1\. zoom to \d+ x \d+ at \d+, \d+: done/);
+  assert.match(asked[2], /1\. click at \d+, \d+: done\n2\. type 20 characters: done/);
+  assert.doesNotMatch(asked[2], /zoomed to/);
   // A server from before conversations per computer is asked as before.
   assert.ok(server.agentDevices.length > 0);
   assert.ok(
@@ -108,8 +126,8 @@ test('the agent works on a task, and the person can stop it', { timeout: 300_000
   // It thinks and thinks, and the person presses Stop.
   think = () => undefined;
   await order('Now something else');
-  await eventually('the next task', () => asked.length === 3);
-  assert.match(asked[2], /The person says: Now something else/);
+  await eventually('the next task', () => asked.length === 4);
+  assert.match(asked[3], /The person says: Now something else/);
   const { allowed, agent } = await call('get_control');
   assert.deepEqual([allowed, agent], [true, true]);
   await assert.rejects(call('capture', { displayId: 0 }), /agent is using/);
