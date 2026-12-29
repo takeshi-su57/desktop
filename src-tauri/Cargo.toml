@@ -35,7 +35,7 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 ureq = "3"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
-xcap = "0.10.1"
+xcap = "0.11.0"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
